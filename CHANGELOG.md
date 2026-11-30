@@ -5,6 +5,10 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+- The Plugins screen shows a Settings link next to Deactivate, so people who
+  just installed the plugin can find Settings > WP Sites HQ. It shows only to
+  users who can open that screen.
+
 ## 0.3.1 - 2026-11-26
 
 Connection fix for hosts that block `/.well-known/`. Reported by Mike Murphy
