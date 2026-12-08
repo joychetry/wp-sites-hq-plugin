@@ -49,7 +49,7 @@ final class MainFileTest extends TestCase {
 	}
 
 	public function test_a_second_copy_registers_its_connector(): void {
-		// Otherwise deactivating the copy that runs looks like the last host leaving, which revokes every connection.
+		// Otherwise deactivating the copy that runs looks like the last host leaving, which parks every MCP password.
 		require_once WPSHQ_DIR . 'connector/load.php';
 		$dir = sys_get_temp_dir() . '/wp-sites-hq-copy-' . uniqid();
 		mkdir( $dir . '/connector', 0777, true );

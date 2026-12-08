@@ -72,12 +72,12 @@ final class WPSHQ_Connector {
 	}
 
 	/**
-	 * Revoke every connection when the last plugin that bundles the connector is deactivated:
-	 * once no copy runs, nothing confines MCP credentials any more.
+	 * Park the MCP passwords when the last plugin that bundles the connector is deactivated:
+	 * once no copy runs, nothing confines them any more. They come back when a copy runs again.
 	 */
 	public static function on_host_deactivated() {
 		if ( count( wpshq_connector_copies() ) < 2 ) {
-			wpshq_mcp_revoke_all_connections();
+			wpshq_mcp_park_passwords();
 		}
 	}
 

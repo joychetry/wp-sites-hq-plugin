@@ -74,6 +74,7 @@ function wpshq_connector_uninstall( $self ) {
 			}
 		}
 	}
+	delete_site_option( 'wpshq_mcp_parked' ); // The passwords a deactivation parked (WPSHQ_MCP_PARKED).
 	foreach ( array( 'cm_mcp_scopes', 'cm_mcp_toolsets', 'cm_mcp_trusted', 'cm_mcp_operator', 'cm_mcp_namespaces' ) as $key ) {
 		delete_metadata( 'user', 0, $key, '', true );
 	}

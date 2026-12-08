@@ -135,111 +135,69 @@ function wpshq_mcp_buffer_end( $response, $server, $request ) {
 }
 add_filter( 'rest_post_dispatch', 'wpshq_mcp_buffer_end', 10, 3 );
 
+// Where the MCP Application Passwords wait while no plugin that bundles the connector is active. Also in uninstall.php.
+const WPSHQ_MCP_PARKED = 'wpshq_mcp_parked';
+
 /**
- * Every MCP Application Password as [user_id, uuid]. App passwords are user meta, so network-wide on multisite.
+ * Once deactivated, this guard stops confining MCP passwords, so move them out of core's reach:
+ * a parked password works nowhere. OAuth tokens and per-connection settings stay as they are,
+ * only the connector reads them. Multisite: passwords are network-wide user meta, so is the parking.
  */
-function wpshq_mcp_app_passwords() {
-	$found = array();
+function wpshq_mcp_park_passwords() {
+	$key    = WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS;
+	$parked = (array) get_site_option( WPSHQ_MCP_PARKED, array() );
 	foreach ( get_users(
 		array(
-			'meta_key'     => WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- one query over the users who have app passwords
+			'meta_key'     => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- deactivation only; core has no index of users with Application Passwords
 			'meta_compare' => 'EXISTS',
 			'fields'       => 'ID',
 			'blog_id'      => 0,
 		)
-	) as $user_id ) { // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- admin screens and deactivation only; core has no index of users with Application Passwords
+	) as $user_id ) {
+		$mine = array();
+		$rest = array();
 		foreach ( WP_Application_Passwords::get_user_application_passwords( $user_id ) as $item ) {
 			if ( WPSHQ_MCP_APP_ID === ( $item['app_id'] ?? '' ) ) {
-				$found[] = array( (int) $user_id, $item['uuid'] );
+				$mine[] = $item;
+			} else {
+				$rest[] = $item;
 			}
 		}
-	}
-	return $found;
-}
-
-/**
- * The current site's OAuth token table, or '' if MCP OAuth never created it.
- */
-function wpshq_mcp_oauth_table() {
-	global $wpdb;
-	$table = $wpdb->prefix . 'cm_mcp_oauth_tokens';
-	return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ? $table : ''; // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- existence check of the own token table, which Pro or an older Free may have left
-}
-
-/**
- * Once deactivated, this guard stops confining MCP passwords, so revoke every MCP connection.
- * Multisite: passwords and per-connection meta are network-wide user meta, and a connection
- * without scope meta would default to full, so OAuth tokens go on every site too.
- */
-function wpshq_mcp_revoke_all_connections() {
-	global $wpdb;
-	foreach ( wpshq_mcp_app_passwords() as list( $user_id, $uuid ) ) {
-		WP_Application_Passwords::delete_application_password( $user_id, $uuid );
-	}
-	foreach ( is_multisite() ? get_sites(
-		array(
-			'fields' => 'ids',
-			'number' => 0,
-		)
-	) : array( 0 ) as $site_id ) {
-		if ( $site_id ) {
-			switch_to_blog( $site_id );
-		}
-		$table = wpshq_mcp_oauth_table();
-		if ( $table ) {
-			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own token table; tokens must never be read from a cache
-		}
-		if ( class_exists( 'WPSHQ_MCP_Approvals' ) ) {
-			WPSHQ_MCP_Approvals::forget_similar();
-		}
-		if ( $site_id ) {
-			restore_current_blog();
+		if ( $mine ) {
+			$parked[ $user_id ] = array_merge( $parked[ $user_id ] ?? array(), $mine );
+			update_user_meta( $user_id, $key, $rest );
 		}
 	}
-	foreach ( array( 'cm_mcp_scopes', 'cm_mcp_toolsets', 'cm_mcp_trusted', 'cm_mcp_operator', 'cm_mcp_namespaces' ) as $key ) {
-		delete_metadata( 'user', 0, $key, '', true );
+	if ( $parked ) {
+		update_site_option( WPSHQ_MCP_PARKED, $parked );
 	}
 }
 
 /**
- * Warn on the Plugins screen that deactivating disconnects the AI agents.
- * Only while one plugin bundles the connector: with another one active, connections stay.
+ * Give parked passwords back once a copy runs again, so connections survive a deactivation.
+ * Multisite: only while a host is network-active, or they would work unconfined on the sites where it is off.
  */
-function wpshq_mcp_deactivation_notice() {
-	if ( ! current_user_can( 'activate_plugins' ) || count( wpshq_connector_copies() ) > 1 ) {
+function wpshq_mcp_restore_passwords() {
+	// Only an admin screen, WP-CLI or a request that presents a password needs them: no lookup on front-end views.
+	if ( ! is_admin() && empty( $_SERVER['PHP_AUTH_USER'] ) && empty( $_SERVER['HTTP_X_CM_AUTHORIZATION'] ) && ! ( defined( 'WP_CLI' ) && WP_CLI ) ) {
 		return;
 	}
-	global $wpdb;
-	$count = count( wpshq_mcp_app_passwords() );
-	$table = wpshq_mcp_oauth_table();
-	if ( $table ) {
-		$count += (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(DISTINCT family) FROM %i WHERE type <> 'code' AND expires_at > %d", $table, time() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own token table; tokens must never be read from a cache
-	}
-	if ( ! $count ) {
+	$parked = get_site_option( WPSHQ_MCP_PARKED );
+	if ( ! $parked || ! is_array( $parked ) ) {
 		return;
 	}
-	$message = sprintf(
-		/* translators: 1: plugin name, 2: number of connections */
-		_n(
-			'Deactivating %1$s will disconnect %2$d AI agent (MCP) connection. It will need to be connected again afterwards.',
-			'Deactivating %1$s will disconnect %2$d AI agent (MCP) connections. They will need to be connected again afterwards.',
-			$count,
-			'wp-sites-hq'
-		),
-		WPSHQ_Connector::host()['name'],
-		$count
-	);
-	if ( is_multisite() ) {
-		// wpshq_mcp_revoke_all_connections() is network-wide: app passwords are shared by every site.
-		$message .= ' ' . __( 'This includes every AI agent connection on the other sites in this network.', 'wp-sites-hq' );
+	$hosts = array_map( 'plugin_basename', array_column( wpshq_connector_copies(), 'file' ) );
+	if ( is_multisite() && ! array_intersect_key( (array) get_site_option( 'active_sitewide_plugins' ), array_flip( $hosts ) ) ) {
+		return;
 	}
-	printf( '<div class="notice notice-warning"><p>%s</p></div>', esc_html( $message ) );
-}
-add_action(
-	'all_admin_notices',
-	function () {
-		if ( in_array( get_current_screen()->id ?? '', array( 'plugins', 'plugins-network' ), true ) ) {
-			wpshq_mcp_deactivation_notice();
+	// Whoever deletes the option restores: two requests at once must not both add the passwords.
+	if ( ! delete_site_option( WPSHQ_MCP_PARKED ) ) {
+		return;
+	}
+	foreach ( $parked as $user_id => $items ) {
+		if ( get_userdata( $user_id ) ) {
+			update_user_meta( $user_id, WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array_merge( WP_Application_Passwords::get_user_application_passwords( $user_id ), $items ) );
 		}
 	}
-);
+}
+wpshq_mcp_restore_passwords();
