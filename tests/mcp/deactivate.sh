@@ -13,7 +13,10 @@ reactivate() { (cd "$SITE_ROOT" && $WP_CMD plugin activate "$PLUGIN" $NET >/dev/
 TABLE=$(wpe 'global $wpdb; echo $wpdb->prefix . "cm_mcp_oauth_tokens";')
 # A second user, whose login password changes while the plugin is off: "id uuid".
 read -r BOB BOB_UUID <<<"$(wpe '$id = wp_insert_user(["user_login" => "cm-bob-" . wp_generate_password(6, false), "user_pass" => wp_generate_password(), "role" => "editor"]); if (is_multisite()) { add_user_to_blog(get_current_blog_id(), $id, "editor"); } $r = WP_Application_Passwords::create_new_application_password($id, ["name" => "cm-test", "app_id" => "285c2739-211b-4f6f-98fb-121e7d24d97b"]); echo $id, " ", $r[1]["uuid"];')"
-trap 'reactivate; revoke "$MCP_UUID"; revoke "$PLAIN_UUID"; wpe "global \$wpdb; \$wpdb->delete(\"$TABLE\", [\"user_id\" => $BOB]); require_once ABSPATH . \"wp-admin/includes/user.php\"; is_multisite() ? (require_once ABSPATH . \"wp-admin/includes/ms.php\") && wpmu_delete_user($BOB) : wp_delete_user($BOB);" >/dev/null' EXIT
+# A second plugin that bundles its own copy of the connector, as Classic Monks Pro does.
+HOST2=wpshq-host-fixture
+HOST2_DIR="$SITE_ROOT/wp-content/plugins/$HOST2"
+trap 'reactivate; rm -rf "$HOST2_DIR"; revoke "$MCP_UUID"; revoke "$PLAIN_UUID"; wpe "global \$wpdb; \$wpdb->delete(\"$TABLE\", [\"user_id\" => $BOB]); require_once ABSPATH . \"wp-admin/includes/user.php\"; is_multisite() ? (require_once ABSPATH . \"wp-admin/includes/ms.php\") && wpmu_delete_user($BOB) : wp_delete_user($BOB);" >/dev/null' EXIT
 # bearer USER_ID: a live access token for the MCP route, printed in plain.
 bearer() { wpe 'global $wpdb; $t = "cmat_" . bin2hex(random_bytes(32)); $wpdb->insert("'"$TABLE"'", ["token_hash" => hash("sha256", $t), "type" => "access", "family" => md5(uniqid("", true)), "user_id" => '"$1"', "client_key" => str_repeat("0", 64), "resource" => WPSHQ_MCP_OAuth::resource(), "created_at" => time(), "expires_at" => time() + 3600]); echo $t;'; }
 bping() { code -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$MCP"; }
@@ -72,6 +75,34 @@ if [[ -n $NET ]]; then
     reactivate
     check "multisite: network-active again, MCP password back" "$(code -u "$AUTH" "$ME")" 403
 fi
+# Two hosts deactivated in one request: each deactivation hook still sees the other copy registered.
+mkdir -p "$HOST2_DIR" && cp -r "$SITE_ROOT/wp-content/plugins/$PLUGIN/connector" "$HOST2_DIR/"
+cat >"$HOST2_DIR/$HOST2.php" <<'PHP'
+<?php
+/* Plugin Name: WPSHQ host fixture */
+require_once __DIR__ . '/connector/load.php';
+wpshq_connector_register( array( 'dir' => __DIR__ . '/connector', 'file' => __FILE__, 'name' => 'Fixture', 'version' => '1', 'ui' => WPSitesHQ\Connector\Ui::class ) );
+PHP
+mcp_code() { code -u "$AUTH" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$MCP"; }
+(cd "$SITE_ROOT" && $WP_CMD plugin activate "$HOST2" $NET >/dev/null 2>&1)
+check "two hosts: both active, MCP password confined" "$(code -u "$AUTH" "$ME") $(wpe 'echo count(wpshq_connector_copies());')" "403 2"
+(cd "$SITE_ROOT" && $WP_CMD plugin deactivate "$PLUGIN" "$HOST2" $NET >/dev/null 2>&1)
+# The MCP route is gone while no host runs (404 with any password), so users/me shows whether it is parked.
+check "two hosts, WP-CLI bulk deactivate: MCP password parked" "$(code -u "$AUTH" "$ME")" 401
+reactivate
+check "two hosts: back after reactivating one" "$(code -u "$AUTH" "$ME") $(mcp_code)" "403 200"
+# The Plugins screen's bulk action, as an admin would.
+(cd "$SITE_ROOT" && $WP_CMD plugin activate "$HOST2" $NET >/dev/null 2>&1)
+JAR=$(mktemp) && login "$JAR"
+PLUGINS_URL="$SITE/wp-admin/${NET:+network/}plugins.php"
+NONCE=$(curl -sk -b "$JAR" "$PLUGINS_URL" | grep -o 'name="_wpnonce" value="[^"]*"' | head -1 | cut -d'"' -f4)
+curl -sk -b "$JAR" -o /dev/null --data-urlencode "_wpnonce=$NONCE" -d action=deactivate-selected \
+    --data-urlencode "checked[]=$PLUGIN/$PLUGIN.php" --data-urlencode "checked[]=$HOST2/$HOST2.php" "$PLUGINS_URL"
+rm -f "$JAR"
+check "two hosts, Plugins screen bulk deactivate: both off" "$(cd "$SITE_ROOT" && { $WP_CMD plugin is-active "$PLUGIN" $NET || $WP_CMD plugin is-active "$HOST2" $NET; } 2>/dev/null && echo on || echo off)" off
+check "two hosts, Plugins screen bulk deactivate: MCP password parked" "$(code -u "$AUTH" "$ME")" 401
+reactivate
+check "two hosts: back after the Plugins screen bulk deactivate" "$(code -u "$AUTH" "$ME") $(mcp_code)" "403 200"
 # Parked for over 30 days: not given back. Last, since it drops the suite's MCP password.
 check "expired: parked over 30 days ago, not restored" "$(wpe 'wpshq_mcp_park_passwords(); $p = get_site_option("wpshq_mcp_parked"); $p[1]["at"] = time() - 31 * DAY_IN_SECONDS; update_site_option("wpshq_mcp_parked", $p); wpshq_mcp_restore_passwords(); '"$STATE")" "0 clear;"
 check "expired: MCP password works nowhere" "$(code -u "$AUTH" "$ME")" 401

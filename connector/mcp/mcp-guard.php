@@ -234,6 +234,16 @@ function wpshq_mcp_host_active() {
 }
 
 /**
+ * Park the MCP passwords if the saved plugin list has no host left. Runs after core saves the list on a
+ * deactivation; safe to run more than once (parking merges by uuid).
+ */
+function wpshq_mcp_park_if_no_host() {
+	if ( ! wpshq_mcp_host_active() ) {
+		wpshq_mcp_park_passwords();
+	}
+}
+
+/**
  * Give parked passwords back once a copy runs again, so connections survive a deactivation.
  */
 function wpshq_mcp_restore_passwords() {
