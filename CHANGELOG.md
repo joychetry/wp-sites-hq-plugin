@@ -12,6 +12,9 @@ connector library in `connector/` has its own version, named in each entry.
   switch, even when Classic Monks or Classic Monks Pro runs the connection.
   Before, the switch was hidden on those sites, so the app could not add them.
   Reported by Ken Sim.
+- Connector: approving, re-running and undoing an AI action works on WordPress
+  7.2. The permission check now gets the validated input WordPress 7.2 expects
+  (`prepare_input()`), and still uses `normalize_input()` on 7.1.
 
 ## 0.3.1 - 2026-11-26
 

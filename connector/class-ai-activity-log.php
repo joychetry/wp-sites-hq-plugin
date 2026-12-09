@@ -312,7 +312,8 @@ class WPSHQ_AI_Activity_Log {
 		$undo  = json_decode( $row['undo_json'], true );
 		$input = self::logged_input( $row, $undo );
 		if ( is_array( $input ) ) {
-			$input   = $ability->normalize_input( $input );
+			// WP 7.2: check_permissions() expects prepared (validated and sanitized) input, as execute() passes it.
+			$input   = method_exists( $ability, 'prepare_input' ) ? $ability->prepare_input( $input ) : $ability->normalize_input( $input );
 			$allowed = ! is_wp_error( $input ) && true === $ability->check_permissions( $input );
 		} else {
 			$allowed = get_current_user_id() === (int) $row['user_id'] || is_super_admin();
