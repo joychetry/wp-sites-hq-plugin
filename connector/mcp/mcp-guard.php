@@ -186,6 +186,8 @@ function wpshq_mcp_merge_passwords( array $a, array $b ) {
  * Whether a plugin that bundles the connector is active, read from the database rather than this request's
  * snapshot: a request that loaded its plugins before a deactivation was saved still runs the guard.
  * Multisite: network-active only, or restored passwords would work unconfined on the sites where it is off.
+ *
+ * @phpstan-impure
  */
 function wpshq_mcp_host_active() {
 	global $wpdb;
