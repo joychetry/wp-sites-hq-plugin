@@ -140,7 +140,7 @@ function Connections( { rows, onRevoke, onOperator } ) {
 			<CardBody>
 				<p>
 					{ __(
-						'Revoking signs the app out at once. Deactivating the last plugin that runs the connection revokes every connection.',
+						'Revoking signs the app out at once. Connections pause while no plugin that runs the connection is active.',
 						'wp-sites-hq'
 					) }
 				</p>

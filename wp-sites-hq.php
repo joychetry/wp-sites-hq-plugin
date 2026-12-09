@@ -20,7 +20,7 @@ defined( 'ABSPATH' ) || exit;
 if ( defined( 'WPSHQ_VERSION' ) ) {
 	$wpshq_other = dirname( (string) WPSHQ_FILE );
 	if ( realpath( $wpshq_other ) !== realpath( __DIR__ ) ) {
-		// Register this copy's connector as well: with one host left, deactivating the running copy revokes every connection.
+		// Register this copy's connector as well: with one host left, deactivating the running copy parks every MCP password.
 		if ( function_exists( 'wpshq_connector_register' ) ) {
 			wpshq_connector_register(
 				array(

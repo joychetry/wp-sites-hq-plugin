@@ -16,7 +16,11 @@ for s in $SITES; do
     url=$(wpe "echo $s ? get_home_url($s) : home_url();")
     (cd "$SITE_ROOT" && $WP_CMD plugin deactivate wp-sites-hq --url="$url" >/dev/null 2>&1)
 done
+# Network-active (ci.sh CM_MULTISITE=1): the per-site deactivations above leave it running.
+[[ $SITES == 0 ]] || (cd "$SITE_ROOT" && $WP_CMD plugin deactivate wp-sites-hq --network >/dev/null 2>&1)
+check 'deactivated: MCP password parked' "$(wpe 'echo get_site_option("wpshq_mcp_parked") ? "parked" : "clear";')" parked
 (cd "$SITE_ROOT" && $WP_CMD plugin uninstall wp-sites-hq --skip-delete >/dev/null 2>&1)
+check 'parked MCP passwords deleted' "$(wpe 'echo get_site_option("wpshq_mcp_parked") ? "parked" : "clear";')" clear
 
 want=$(for s in $SITES; do printf '%s:--- ' "$s"; done)
 check 'OAuth table, option and transients gone on every site' \

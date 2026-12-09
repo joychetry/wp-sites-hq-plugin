@@ -39,11 +39,13 @@ define( 'WP_AUTO_UPDATE_CORE', false );
 PHP
 w core install --url="$CM_SITE" --title='WP Sites HQ CI' --admin_user=admin --admin_password=admin --admin_email=admin@example.com --skip-email --quiet
 w rewrite structure '/%postname%/' --quiet
+# CM_MULTISITE=1: a subdirectory network; the plugin is network-activated. Only the main site is served.
+[[ -z ${CM_MULTISITE:-} ]] || w core multisite-convert --quiet
 # The plugin runs from vendor/ (autoload) and build/ (screens): composer install and npm run build first.
 [[ -f $PLUGIN_DIR/vendor/autoload.php && -f $PLUGIN_DIR/build/admin.js ]] || { echo "run composer install and npm run build first"; exit 1; }
 rsync -a --exclude=.git --exclude=node_modules --exclude=dist --exclude=tests "$PLUGIN_DIR/" "$ROOT/wp-content/plugins/wp-sites-hq/"
 if [[ $(printf '%s\n' 7.1 "$WP_VERSION" | sort -V | head -1) == 7.1 ]]; then
-    w plugin activate wp-sites-hq --quiet
+    w plugin activate wp-sites-hq ${CM_MULTISITE:+--network} --quiet
 else
     # Requires at least 7.1 blocks activation; legacy.sh covers a site that was active before, on older WordPress.
     w option update active_plugins '["wp-sites-hq/wp-sites-hq.php"]' --format=json --quiet

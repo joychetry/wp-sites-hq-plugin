@@ -5,6 +5,14 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+- Connector 1.0.4: deactivating the last plugin that runs the connector no
+  longer deletes every connection, and the Plugins screen no longer warns about
+  it. MCP passwords are parked where WordPress cannot use them and come back
+  when the plugin is activated again within 30 days, with their settings and
+  OAuth sign-ins. If someone's WordPress password was changed in the meantime,
+  their connections do not come back and their apps are signed out. Deleting
+  the plugin still removes them.
+
 ## 0.3.2 - 2026-12-09
 
 - The Plugins screen shows a Settings link next to Deactivate, so people who

@@ -72,12 +72,17 @@ final class WPSHQ_Connector {
 	}
 
 	/**
-	 * Revoke every connection when the last plugin that bundles the connector is deactivated:
-	 * once no copy runs, nothing confines MCP credentials any more.
+	 * Park the MCP passwords when the last plugin that bundles the connector is deactivated:
+	 * once no copy runs, nothing confines them any more. They come back when a copy runs again,
+	 * unless parked over 30 days ago or the user's login password changed meanwhile.
 	 */
 	public static function on_host_deactivated() {
 		if ( count( wpshq_connector_copies() ) < 2 ) {
-			wpshq_mcp_revoke_all_connections();
+			wpshq_mcp_park_passwords();
+			// This hook runs before core saves the plugin list, so a request that loaded the old list can still
+			// restore them (wpshq_mcp_restore_passwords()). Park again once the list is saved.
+			add_action( 'update_option_active_plugins', 'wpshq_mcp_park_passwords', 10, 0 );
+			add_action( 'update_site_option_active_sitewide_plugins', 'wpshq_mcp_park_passwords', 10, 0 );
 		}
 	}
 

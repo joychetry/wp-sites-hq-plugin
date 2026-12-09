@@ -51,7 +51,7 @@ Open Settings > WP Sites HQ and revoke it under Connected apps. Turning off Allo
 
 = What happens when I deactivate or delete the plugin? =
 
-Deactivating it revokes every connection, unless Classic Monks or Classic Monks Pro is still active and keeps the connector running. Deleting it removes its settings, and removes the connector's data only when no other plugin still needs it.
+While it is deactivated no connection works, unless Classic Monks or Classic Monks Pro is still active and keeps the connector running. Activate it again within 30 days and every connection is back. A user whose WordPress password was changed in the meantime has to connect their apps again, and so does everyone after 30 days. Deleting it removes its settings, and removes the connector's data only when no other plugin still needs it.
 
 = How does it update? =
 
