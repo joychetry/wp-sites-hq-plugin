@@ -5,6 +5,8 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+## 0.3.2 - 2026-12-09
+
 - The Plugins screen shows a Settings link next to Deactivate, so people who
   just installed the plugin can find Settings > WP Sites HQ. It shows only to
   users who can open that screen.
