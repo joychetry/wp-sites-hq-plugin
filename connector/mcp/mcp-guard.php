@@ -154,6 +154,8 @@ function wpshq_mcp_park_passwords() {
 			'blog_id'      => 0,
 		)
 	) as $user_id ) {
+		// A concurrent restore may have written them since this request cached the meta.
+		wp_cache_delete( $user_id, 'user_meta' );
 		$mine = array();
 		$rest = array();
 		foreach ( WP_Application_Passwords::get_user_application_passwords( $user_id ) as $item ) {
@@ -164,7 +166,7 @@ function wpshq_mcp_park_passwords() {
 			}
 		}
 		if ( $mine ) {
-			$parked[ $user_id ] = array_merge( $parked[ $user_id ] ?? array(), $mine );
+			$parked[ $user_id ] = wpshq_mcp_merge_passwords( $parked[ $user_id ] ?? array(), $mine );
 			update_user_meta( $user_id, $key, $rest );
 		}
 	}
@@ -174,8 +176,28 @@ function wpshq_mcp_park_passwords() {
 }
 
 /**
+ * Two password lists as one, one entry per uuid ($b wins): a duplicate would outlive a revoke.
+ */
+function wpshq_mcp_merge_passwords( array $a, array $b ) {
+	return array_values( array_column( array_merge( $a, $b ), null, 'uuid' ) );
+}
+
+/**
+ * Whether a plugin that bundles the connector is active, read from the database rather than this request's
+ * snapshot: a request that loaded its plugins before a deactivation was saved still runs the guard.
+ * Multisite: network-active only, or restored passwords would work unconfined on the sites where it is off.
+ */
+function wpshq_mcp_host_active() {
+	global $wpdb;
+	$hosts  = array_map( 'plugin_basename', array_column( wpshq_connector_copies(), 'file' ) );
+	$active = is_multisite()
+		? array_keys( (array) maybe_unserialize( $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->sitemeta} WHERE meta_key = 'active_sitewide_plugins' AND site_id = %d", get_current_network_id() ) ) ) ) // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- must bypass the option caches
+		: (array) maybe_unserialize( $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'active_plugins'" ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- must bypass the option caches
+	return (bool) array_intersect( $hosts, $active );
+}
+
+/**
  * Give parked passwords back once a copy runs again, so connections survive a deactivation.
- * Multisite: only while a host is network-active, or they would work unconfined on the sites where it is off.
  */
 function wpshq_mcp_restore_passwords() {
 	// Only an admin screen, WP-CLI or a request that presents a password needs them: no lookup on front-end views.
@@ -183,11 +205,7 @@ function wpshq_mcp_restore_passwords() {
 		return;
 	}
 	$parked = get_site_option( WPSHQ_MCP_PARKED );
-	if ( ! $parked || ! is_array( $parked ) ) {
-		return;
-	}
-	$hosts = array_map( 'plugin_basename', array_column( wpshq_connector_copies(), 'file' ) );
-	if ( is_multisite() && ! array_intersect_key( (array) get_site_option( 'active_sitewide_plugins' ), array_flip( $hosts ) ) ) {
+	if ( ! $parked || ! is_array( $parked ) || ! wpshq_mcp_host_active() ) {
 		return;
 	}
 	// Whoever deletes the option restores: two requests at once must not both add the passwords.
@@ -196,8 +214,14 @@ function wpshq_mcp_restore_passwords() {
 	}
 	foreach ( $parked as $user_id => $items ) {
 		if ( get_userdata( $user_id ) ) {
-			update_user_meta( $user_id, WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, array_merge( WP_Application_Passwords::get_user_application_passwords( $user_id ), $items ) );
+			wp_cache_delete( $user_id, 'user_meta' );
+			update_user_meta( $user_id, WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, wpshq_mcp_merge_passwords( $items, WP_Application_Passwords::get_user_application_passwords( $user_id ) ) );
 		}
+	}
+	// The last host was deactivated meanwhile: park them again. on_host_deactivated() parks once more after
+	// saving the plugin list, so whichever runs last sees the other's writes.
+	if ( ! wpshq_mcp_host_active() ) {
+		wpshq_mcp_park_passwords();
 	}
 }
 wpshq_mcp_restore_passwords();

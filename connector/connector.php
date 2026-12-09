@@ -78,6 +78,10 @@ final class WPSHQ_Connector {
 	public static function on_host_deactivated() {
 		if ( count( wpshq_connector_copies() ) < 2 ) {
 			wpshq_mcp_park_passwords();
+			// This hook runs before core saves the plugin list, so a request that loaded the old list can still
+			// restore them (wpshq_mcp_restore_passwords()). Park again once the list is saved.
+			add_action( 'update_option_active_plugins', 'wpshq_mcp_park_passwords', 10, 0 );
+			add_action( 'update_site_option_active_sitewide_plugins', 'wpshq_mcp_park_passwords', 10, 0 );
 		}
 	}
 
