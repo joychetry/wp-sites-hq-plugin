@@ -12,6 +12,10 @@ connector library in `connector/` has its own version, named in each entry.
   OAuth sign-ins. If someone's WordPress password was changed in the meantime,
   their connections do not come back and their apps are signed out. Deleting
   the plugin still removes them.
+- Connector 1.0.5: MCP passwords are now also parked when every plugin that
+  runs the connector is deactivated at once, for example with the Plugins
+  screen's bulk action or `wp plugin deactivate` with several plugins. Before,
+  they kept working as ordinary Application Passwords on every REST route.
 
 ## 0.3.2 - 2026-12-09
 
