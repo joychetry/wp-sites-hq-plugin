@@ -353,7 +353,11 @@ function Status( { state, runsHere, onToggle } ) {
 					) }
 				</p>
 				{ ! runsHere && (
-					<Notice status="info" isDismissible={ false }>
+					<Notice
+						status="info"
+						isDismissible={ false }
+						className="wp-sites-hq-admin__host"
+					>
 						{ sprintf(
 							/* translators: %s: plugin name */
 							__(

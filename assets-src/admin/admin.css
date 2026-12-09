@@ -24,6 +24,10 @@
 	margin-block-start: var(--wp-sites-hq-admin-gap);
 }
 
+.wp-sites-hq-admin__host.components-notice {
+	margin: 0 0 16px;
+}
+
 .wp-sites-hq-admin__address {
 	display: grid;
 	gap: 8px;
