@@ -73,7 +73,8 @@ final class WPSHQ_Connector {
 
 	/**
 	 * Park the MCP passwords when the last plugin that bundles the connector is deactivated:
-	 * once no copy runs, nothing confines them any more. They come back when a copy runs again.
+	 * once no copy runs, nothing confines them any more. They come back when a copy runs again,
+	 * unless parked over 30 days ago or the user's login password changed meanwhile.
 	 */
 	public static function on_host_deactivated() {
 		if ( count( wpshq_connector_copies() ) < 2 ) {

@@ -137,11 +137,14 @@ add_filter( 'rest_post_dispatch', 'wpshq_mcp_buffer_end', 10, 3 );
 
 // Where the MCP Application Passwords wait while no plugin that bundles the connector is active. Also in uninstall.php.
 const WPSHQ_MCP_PARKED = 'wpshq_mcp_parked';
+// Parked passwords older than this are not given back.
+const WPSHQ_MCP_PARK_TTL = 30 * DAY_IN_SECONDS;
 
 /**
  * Once deactivated, this guard stops confining MCP passwords, so move them out of core's reach:
  * a parked password works nowhere. OAuth tokens and per-connection settings stay as they are,
  * only the connector reads them. Multisite: passwords are network-wide user meta, so is the parking.
+ * Per user: 'passwords', 'at' (when parked) and 'pass' (a keyed hash of the login password, to spot a change).
  */
 function wpshq_mcp_park_passwords() {
 	$key    = WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS;
@@ -166,12 +169,44 @@ function wpshq_mcp_park_passwords() {
 			}
 		}
 		if ( $mine ) {
-			$parked[ $user_id ] = wpshq_mcp_merge_passwords( $parked[ $user_id ] ?? array(), $mine );
+			$was                = $parked[ $user_id ] ?? array();
+			$parked[ $user_id ] = array(
+				'passwords' => wpshq_mcp_merge_passwords( $was['passwords'] ?? array(), $mine ),
+				'at'        => $was['at'] ?? time(),
+				'pass'      => $was['pass'] ?? wpshq_mcp_pass_fingerprint( $user_id ),
+			);
 			update_user_meta( $user_id, $key, $rest );
 		}
 	}
 	if ( $parked ) {
 		update_site_option( WPSHQ_MCP_PARKED, $parked );
+	}
+}
+
+/**
+ * A keyed hash of the user's login password hash: changes when the password does, reveals nothing.
+ */
+function wpshq_mcp_pass_fingerprint( $user_id ) {
+	$user = get_userdata( $user_id );
+	return $user ? wp_hash( $user->user_pass ) : '';
+}
+
+/**
+ * End the user's OAuth grants on every site, without the OAuth class: it is not loaded while MCP is off.
+ */
+function wpshq_mcp_revoke_oauth_user( $user_id ) {
+	global $wpdb;
+	$sites = is_multisite() ? get_sites(
+		array(
+			'fields' => 'ids',
+			'number' => 0,
+		)
+	) : array( 0 );
+	foreach ( $sites as $site_id ) {
+		$table = $wpdb->get_blog_prefix( $site_id ) . 'cm_mcp_oauth_tokens';
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- the connector's own table
+			$wpdb->delete( $table, array( 'user_id' => $user_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own token table; tokens must never be read from a cache
+		}
 	}
 }
 
@@ -214,11 +249,18 @@ function wpshq_mcp_restore_passwords() {
 	if ( ! delete_site_option( WPSHQ_MCP_PARKED ) ) {
 		return;
 	}
-	foreach ( $parked as $user_id => $items ) {
-		if ( get_userdata( $user_id ) ) {
-			wp_cache_delete( $user_id, 'user_meta' );
-			update_user_meta( $user_id, WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, wpshq_mcp_merge_passwords( $items, WP_Application_Passwords::get_user_application_passwords( $user_id ) ) );
+	foreach ( $parked as $user_id => $entry ) {
+		if ( ! get_userdata( $user_id ) || empty( $entry['passwords'] ) || (int) ( $entry['at'] ?? 0 ) < time() - WPSHQ_MCP_PARK_TTL ) {
+			continue;
 		}
+		// The password changed while the plugin was off, so core's sign-out hooks never reached the connector:
+		// do it now. No fingerprint (an earlier build) counts as changed.
+		if ( ! hash_equals( wpshq_mcp_pass_fingerprint( $user_id ), (string) ( $entry['pass'] ?? '' ) ) ) {
+			wpshq_mcp_revoke_oauth_user( $user_id );
+			continue;
+		}
+		wp_cache_delete( $user_id, 'user_meta' );
+		update_user_meta( $user_id, WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS, wpshq_mcp_merge_passwords( $entry['passwords'], WP_Application_Passwords::get_user_application_passwords( $user_id ) ) );
 	}
 	// The last host was deactivated meanwhile: park them again. on_host_deactivated() parks once more after
 	// saving the plugin list, so whichever runs last sees the other's writes.
