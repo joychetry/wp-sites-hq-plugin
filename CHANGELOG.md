@@ -10,9 +10,16 @@ connector library in `connector/` has its own version, named in each entry.
   it. MCP passwords are parked where WordPress cannot use them and come back
   when the plugin is activated again, with their settings and OAuth sign-ins.
   Deleting the plugin still removes them.
+
+## 0.3.2 - 2026-12-09
+
 - The Plugins screen shows a Settings link next to Deactivate, so people who
   just installed the plugin can find Settings > WP Sites HQ. It shows only to
   users who can open that screen.
+- Settings > WP Sites HQ always shows the "Allow WP Sites HQ to connect"
+  switch, even when Classic Monks or Classic Monks Pro runs the connection.
+  Before, the switch was hidden on those sites, so the app could not add them.
+  Reported by Ken Sim.
 
 ## 0.3.1 - 2026-11-26
 

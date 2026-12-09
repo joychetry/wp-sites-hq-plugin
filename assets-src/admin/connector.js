@@ -340,23 +340,6 @@ function Activity( { version, onNotice } ) {
 }
 
 function Status( { state, runsHere, onToggle } ) {
-	if ( ! runsHere ) {
-		return (
-			<Notice status="info" isDismissible={ false }>
-				{ sprintf(
-					/* translators: %s: plugin name */
-					__(
-						'%s runs the connection on this site, so its screen manages it.',
-						'wp-sites-hq'
-					),
-					state.host
-				) }{ ' ' }
-				<a href={ state.page_url }>
-					{ __( 'Open it', 'wp-sites-hq' ) }
-				</a>
-			</Notice>
-		);
-	}
 	return (
 		<Card className="wp-sites-hq-admin__card">
 			<CardHeader>
@@ -369,6 +352,30 @@ function Status( { state, runsHere, onToggle } ) {
 						'wp-sites-hq'
 					) }
 				</p>
+				{ ! runsHere && (
+					<Notice
+						status="info"
+						isDismissible={ false }
+						className="wp-sites-hq-admin__host"
+					>
+						{ sprintf(
+							/* translators: %s: plugin name */
+							__(
+								'%s runs the connection on this site. Its screen has the connections and activity.',
+								'wp-sites-hq'
+							),
+							state.host
+						) }
+						{ state.page_url && (
+							<>
+								{ ' ' }
+								<a href={ state.page_url }>
+									{ __( 'Open it', 'wp-sites-hq' ) }
+								</a>
+							</>
+						) }
+					</Notice>
+				) }
 				{ state.supported ? (
 					<ToggleControl
 						__nextHasNoMarginBottom
