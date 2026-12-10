@@ -23,10 +23,12 @@ check 'plain pass there still works'          "$(wpe 'add_filter("application_pa
 B64=$(printf '%s' "$AUTH" | base64)
 check 'X-CM-Authorization authenticates'    "$(curl -sk -H "X-CM-Authorization: Basic $B64" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$MCP")" '~"result"'
 check 'malformed X-CM-Authorization ignored' "$(code -H 'X-CM-Authorization: Basic !!!' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$MCP")" 401
-# F-12: the route in a query string must not enable the fallback elsewhere.
+# Connector 1.0.6: X-CM-Authorization works like Authorization on every REST route (folder passwords, issue #38);
+# MCP passwords stay confined, also when the route is smuggled in a query string.
 PB64=$(printf '%s' "$PLAIN" | base64)
-check 'X-CM-Authorization off non-MCP route'  "$(code -H "X-CM-Authorization: Basic $PB64" "$SITE/wp-json/wp/v2/users/me?x=classic-monks/v1/mcp")" 401
-check 'X-CM-Authorization off ?rest_route='   "$(code -H "X-CM-Authorization: Basic $PB64" "$SITE/?rest_route=/wp/v2/users/me&x=/classic-monks/v1/mcp")" 401
+check 'X-CM-Authorization plain pass on REST'  "$(code -H "X-CM-Authorization: Basic $PB64" "$SITE/wp-json/wp/v2/users/me")" 200
+check 'X-CM-Authorization MCP pass confined'   "$(code -H "X-CM-Authorization: Basic $B64" "$SITE/wp-json/wp/v2/users/me?x=classic-monks/v1/mcp")" 403
+check 'X-CM-Authorization confined ?rest_route=' "$(code -H "X-CM-Authorization: Basic $B64" "$SITE/?rest_route=/wp/v2/users/me&x=/classic-monks/v1/mcp")" 403
 check 'X-CM-Authorization via ?rest_route=mcp' "$(curl -sk -H "X-CM-Authorization: Basic $B64" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$SITE/?rest_route=/classic-monks/v1/mcp")" '~"result"'
 
 # 0.4 update-post-metadata keeps case and nested arrays.

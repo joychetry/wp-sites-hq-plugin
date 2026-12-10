@@ -16,6 +16,10 @@ connector library in `connector/` has its own version, named in each entry.
   runs the connector is deactivated at once, for example with the Plugins
   screen's bulk action or `wp plugin deactivate` with several plugins. Before,
   they kept working as ordinary Application Passwords on every REST route.
+- Connector 1.0.6: staging sites behind a folder password (HTTP Basic Auth set
+  up at the host) now work with the WP Sites HQ app. Enter the folder username
+  and password in the app when you add the site. Thanks to Medeon-68 for
+  reporting it (GitHub issue #38).
 
 ## 0.3.2 - 2026-12-09
 
