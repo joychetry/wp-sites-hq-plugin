@@ -963,7 +963,9 @@ class WPSHQ_MCP_OAuth {
 	 * ------------------------------------------------------------------ */
 
 	private static function bearer_token() {
-		foreach ( array( 'HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION', 'HTTP_X_CM_AUTHORIZATION' ) as $header ) {
+		// X-CM-Authorization, when sent, is the only credential: Authorization may hold a folder password.
+		$headers = empty( $_SERVER['HTTP_X_CM_AUTHORIZATION'] ) ? array( 'HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION' ) : array( 'HTTP_X_CM_AUTHORIZATION' );
+		foreach ( $headers as $header ) {
 			if ( isset( $_SERVER[ $header ] ) && preg_match( '/^Bearer\s+(cmat_[a-f0-9]{64})$/i', trim( sanitize_text_field( wp_unslash( $_SERVER[ $header ] ) ) ), $m ) ) {
 				return $m[1];
 			}
@@ -974,8 +976,7 @@ class WPSHQ_MCP_OAuth {
 	/**
 	 * Strict: the path must be exactly the MCP route (pretty or ?rest_route= on the front index),
 	 * so a token can never sign anyone in to wp-admin or another endpoint.
-	 * Also gates the X-CM-Authorization fallback (mcp-guard.php).
-	 */
+		 */
 	public static function targets_mcp() {
 		$uri   = esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) );
 		$path  = untrailingslashit( (string) wp_parse_url( $uri, PHP_URL_PATH ) );

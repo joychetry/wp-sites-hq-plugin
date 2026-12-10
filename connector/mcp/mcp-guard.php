@@ -77,20 +77,20 @@ function wpshq_mcp_deny_unfiltered_html( $caps, $cap ) {
 add_filter( 'map_meta_cap', 'wpshq_mcp_deny_unfiltered_html', 10, 2 );
 
 /**
- * Some hosts strip the Authorization header. Accept the same Basic value from
- * X-CM-Authorization on the MCP route. Runs before core's app-password check (20).
+ * On a REST request, X-CM-Authorization is the WordPress credential whenever it is sent: some hosts strip
+ * Authorization, and a folder password (HTTP Basic Auth in front of WordPress) occupies it. Its Basic value
+ * replaces PHP_AUTH_USER/PW for core's Application Password check (20) on any route; anything else clears them,
+ * so folder credentials are never tried as an Application Password. Bearer tokens: WPSHQ_MCP_OAuth (30), MCP route only.
+ * MCP passwords stay confined by wpshq_mcp_confine_credentials(). Outside REST the header does nothing.
  */
 function wpshq_mcp_auth_header_fallback( $user_id ) {
-	if ( $user_id || ! empty( $_SERVER['PHP_AUTH_USER'] ) || empty( $_SERVER['HTTP_X_CM_AUTHORIZATION'] ) ) {
+	if ( $user_id || empty( $_SERVER['HTTP_X_CM_AUTHORIZATION'] ) || ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
 		return $user_id;
 	}
 	if ( defined( 'CM_MCP_DISABLE_AUTH_FALLBACK' ) && CM_MCP_DISABLE_AUTH_FALLBACK ) {
 		return $user_id;
 	}
-	// Exact route match: a substring check let "?x=classic-monks/v1/mcp" enable this on any route.
-	if ( ! class_exists( 'WPSHQ_MCP_OAuth' ) || ! WPSHQ_MCP_OAuth::targets_mcp() ) {
-		return $user_id;
-	}
+	unset( $_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'] );
 	if ( ! preg_match( '#^Basic ([A-Za-z0-9+/]+={0,2})$#', trim( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_CM_AUTHORIZATION'] ) ) ), $m ) ) {
 		return $user_id;
 	}

@@ -53,6 +53,10 @@ Open Settings > WP Sites HQ and revoke it under Connected apps. Turning off Allo
 
 While it is deactivated no connection works, unless Classic Monks or Classic Monks Pro is still active and keeps the connector running. Activate it again within 30 days and every connection is back. A user whose WordPress password was changed in the meantime has to connect their apps again, and so does everyone after 30 days. Deleting it removes its settings, and removes the connector's data only when no other plugin still needs it.
 
+= My staging site has a folder password =
+
+When you add the site in the WP Sites HQ app, enter the folder username and password too. The app sends them to your host on every request, and signs in to WordPress separately. This needs an up-to-date WP Sites HQ plugin on the site.
+
 = How does it update? =
 
 From the GitHub releases of this plugin, like any other plugin update in wp-admin. The update is installed only when the zip's SHA-256 matches the checksum published with the release.
