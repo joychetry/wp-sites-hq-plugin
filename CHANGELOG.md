@@ -5,6 +5,8 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-10
+
 - Connector 1.0.4: deactivating the last plugin that runs the connector no
   longer deletes every connection, and the Plugins screen no longer warns about
   it. MCP passwords are parked where WordPress cannot use them and come back
@@ -20,9 +22,6 @@ connector library in `connector/` has its own version, named in each entry.
   up at the host) now work with the WP Sites HQ app. Enter the folder username
   and password in the app when you add the site. Thanks to Medeon-68 for
   reporting it (GitHub issue #38).
-
-## 0.3.2 - 2026-12-09
-
 - The Plugins screen shows a Settings link next to Deactivate, so people who
   just installed the plugin can find Settings > WP Sites HQ. It shows only to
   users who can open that screen.
