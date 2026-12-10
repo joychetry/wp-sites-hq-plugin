@@ -4,7 +4,7 @@ Tags: site management, remote management, updates, mcp, oauth
 Requires at least: 7.1
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.3.2
+Stable tag: 0.4.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -75,7 +75,14 @@ Other requests happen only when a connected app or you ask for them, and only to
 
 == Changelog ==
 
-= 0.3.2 - 2026-12-09 =
+= 0.4.0 - 2026-12-10 =
+* Staging sites behind a folder password (the username and password prompt your host shows before the site opens) now work with the WP Sites HQ app. Enter the folder username and password in the app when you add the site. Thanks to Medeon-68 for asking.
+* Deactivating the plugin no longer deletes your AI and WP Sites HQ connections, and the warning about it on the Plugins screen is gone. While the plugin is off, no connection works. They come back when you turn it on again within 30 days, unless that user's password was changed in the meantime. Deleting the plugin still removes them.
+* Security: when this plugin and Classic Monks were turned off together in one bulk action, AI connection passwords kept working across the whole site API. Now they stop working until one of them is turned on again.
+* Settings > WP Sites HQ always shows the "Allow WP Sites HQ to connect" switch, even on sites where Classic Monks or Classic Monks Pro runs the connection. Before, the switch was hidden there, so the app could not add those sites. If the app said "This site has no WP Sites HQ connection", turn this switch on and add the site again. Thanks to Ken Sim for reporting it.
+* The Plugins screen shows a Settings link next to Deactivate.
+* Tested with WordPress 7.2.
+
 * Settings > WP Sites HQ always shows the "Allow WP Sites HQ to connect" switch, even on sites where Classic Monks or Classic Monks Pro runs the connection. Before, the switch was hidden there, so the app could not add those sites. If the app said "This site has no WP Sites HQ connection", turn this switch on and add the site again.
 * The Plugins screen shows a Settings link next to Deactivate.
 * Tested with WordPress 7.2.
