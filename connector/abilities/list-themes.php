@@ -79,7 +79,7 @@ function wpshq_execute_list_themes() {
 			'parent'              => $theme->parent() ? (string) $theme->get_template() : '',
 			'active'              => $slug === $stylesheet,
 			'is_parent_of_active' => $slug === $template && $slug !== $stylesheet,
-			'update_version'      => isset( $updates[ $slug ]['new_version'] ) ? (string) $updates[ $slug ]['new_version'] : '',
+			'update_version'      => wpshq_ai_is_newer_offer( $updates[ $slug ] ?? null, $theme->get( 'Version' ) ) ? (string) $updates[ $slug ]['new_version'] : '',
 			'auto_update'         => in_array( $slug, $auto, true ),
 		);
 	}

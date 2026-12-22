@@ -106,6 +106,9 @@ function wpshq_ai_list_updates( $refresh = false ) {
 
 	$plugins = array();
 	foreach ( get_plugin_updates() as $file => $data ) {
+		if ( ! wpshq_ai_is_newer_offer( $data->update, $data->Version ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- core plugin header field
+			continue;
+		}
 		$plugins[] = array(
 			'plugin'          => $file,
 			'name'            => $data->Name, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- core plugin/theme header fields
@@ -120,6 +123,9 @@ function wpshq_ai_list_updates( $refresh = false ) {
 
 	$themes = array();
 	foreach ( get_theme_updates() as $stylesheet => $theme ) {
+		if ( ! wpshq_ai_is_newer_offer( $theme->update, $theme->get( 'Version' ) ) ) {
+			continue;
+		}
 		$themes[] = array(
 			'stylesheet'   => $stylesheet,
 			'name'         => $theme->get( 'Name' ),
