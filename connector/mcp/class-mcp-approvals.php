@@ -156,8 +156,10 @@ class WPSHQ_MCP_Approvals {
 		}
 
 		// Bad input or a missing capability fails on its own; don't ask a person to approve it first.
-		$normalized = $ability->normalize_input( $input );
-		if ( is_wp_error( $normalized ) || true !== $ability->validate_input( $normalized ) || true !== $ability->check_permissions( $normalized ) ) {
+		// WP 7.2: prepare_input() also validates and sanitizes, so the callback sees what execute() will pass it.
+		$prepared   = method_exists( $ability, 'prepare_input' );
+		$normalized = $prepared ? $ability->prepare_input( $input ) : $ability->normalize_input( $input );
+		if ( is_wp_error( $normalized ) || ( ! $prepared && true !== $ability->validate_input( $normalized ) ) || true !== $ability->check_permissions( $normalized ) ) {
 			return $pre;
 		}
 
@@ -313,7 +315,8 @@ class WPSHQ_MCP_Approvals {
 		if ( ! $ability || ! current_user_can( 'manage_options' ) ) {
 			return false;
 		}
-		$input = $ability->normalize_input( $row['approval']['input'] ?? array() );
+		$input = $row['approval']['input'] ?? array();
+		$input = method_exists( $ability, 'prepare_input' ) ? $ability->prepare_input( $input ) : $ability->normalize_input( $input );
 		return ! is_wp_error( $input ) && true === $ability->check_permissions( $input );
 	}
 
