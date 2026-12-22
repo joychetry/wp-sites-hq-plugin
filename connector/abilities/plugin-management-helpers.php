@@ -41,6 +41,26 @@ function wpshq_ai_is_newer_offer( $offer, $installed ) {
 }
 
 /**
+ * Why an offer that is not newer than the installed version was refused, in customer words.
+ *
+ * @param mixed  $offer     Transient response entry, as for wpshq_ai_is_newer_offer().
+ * @param string $name      Plugin or theme name.
+ * @param string $installed Installed version.
+ * @return string Empty when there is no offer at all, so the caller keeps its own message.
+ */
+function wpshq_ai_stale_offer_message( $offer, $name, $installed ) {
+	$new = (string) ( ( (array) $offer )['new_version'] ?? '' );
+	if ( '' === $new ) {
+		return '';
+	}
+	return version_compare( $new, (string) $installed, '<' )
+		/* translators: 1: version offered, 2: installed version. */
+		? sprintf( __( 'The version offered (%1$s) is older than the installed %2$s, so nothing was changed.', 'wp-sites-hq' ), $new, $installed )
+		/* translators: 1: plugin or theme name, 2: installed version. */
+		: sprintf( __( 'No newer version is offered. %1$s is already at %2$s.', 'wp-sites-hq' ), $name, $installed );
+}
+
+/**
  * Get a stable slug from a plugin file path.
  *
  * @since 1.2.0

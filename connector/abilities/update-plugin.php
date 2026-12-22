@@ -115,11 +115,14 @@ function wpshq_execute_update_plugin( $input ) {
 		: array();
 	$previous_version = isset( $plugin_data['Version'] ) ? (string) $plugin_data['Version'] : '';
 
-	if ( empty( $response[ $plugin_file ] ) ) {
+	// Same-version or older offers would reinstall or downgrade; treat them as no update.
+	$offer = $response[ $plugin_file ] ?? null;
+	if ( ! wpshq_ai_is_newer_offer( $offer, $previous_version ) ) {
 		$state                     = wpshq_ai_get_plugin_state( $plugin_file, $plugin_data );
 		$state['previous_version'] = $previous_version;
 		$state['updated']          = false;
-		$state['message']          = __( 'No update is currently available for this plugin.', 'wp-sites-hq' );
+		$stale                     = wpshq_ai_stale_offer_message( $offer, $state['name'], $previous_version );
+		$state['message']          = '' !== $stale ? $stale : __( 'No update is currently available for this plugin.', 'wp-sites-hq' );
 
 		return $state;
 	}

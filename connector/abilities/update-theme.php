@@ -93,13 +93,16 @@ function wpshq_execute_update_theme( $input ) {
 	wp_update_themes();
 	$updates = get_site_transient( 'update_themes' );
 
-	if ( empty( $updates->response[ $stylesheet ] ) ) {
+	// Same-version or older offers would reinstall or downgrade; treat them as no update.
+	$offer = $updates->response[ $stylesheet ] ?? null;
+	if ( ! wpshq_ai_is_newer_offer( $offer, $previous ) ) {
+		$stale = wpshq_ai_stale_offer_message( $offer, (string) $theme->get( 'Name' ), $previous );
 		return array(
 			'stylesheet'       => $stylesheet,
 			'previous_version' => $previous,
 			'version'          => $previous,
 			'updated'          => false,
-			'message'          => __( 'No update is available for this theme.', 'wp-sites-hq' ),
+			'message'          => '' !== $stale ? $stale : __( 'No update is available for this theme.', 'wp-sites-hq' ),
 		);
 	}
 

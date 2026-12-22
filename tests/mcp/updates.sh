@@ -75,6 +75,21 @@ check 'stale: get-plugins counts match'     "$(jq -c '[.updates_count, .filtered
 check 'stale: stale offer shows installed version' "$(jq -c '[.plugins[] | select(.update_available | not) | .available_version == .current_version] | all' <<<"$G")" true
 T=$(wpe 'wp_set_current_user(1); echo wp_json_encode(wp_get_ability("classic-monks/list-themes")->execute());')
 check 'stale: list-themes update versions'  "$(jq -c '[.themes[] | select(.update_version != "") | [.stylesheet, .update_version]]' <<<"$T")" "[[\"$STYLE\",\"99.0\"]]"
+# update-plugin / update-theme called directly must refuse them: no reinstall, no downgrade.
+read -r P_SAME P_OLD <<<"$(wpe 'require_once ABSPATH . "wp-admin/includes/plugin.php"; $a = get_plugins(); foreach (get_site_transient("update_plugins")->response as $f => $o) { if ("0.0.1" === $o->new_version) { $old = $f; } elseif ($o->new_version === ($a[$f]["Version"] ?? "")) { $same = $f; } } echo "$same $old";')"
+read -r T_SAME T_OLD <<<"$(wpe 'foreach (get_site_transient("update_themes")->response as $s => $o) { if ("0.0.1" === $o["new_version"]) { $old = $s; } elseif ($o["new_version"] === wp_get_theme($s)->get("Version")) { $same = $s; } } echo "$same $old";')"
+check 'stale: fixture targets found'        "$(wc -w <<<"$P_SAME $P_OLD $T_SAME $T_OLD")" 4
+ver() { wpe "require_once ABSPATH . 'wp-admin/includes/plugin.php'; echo get_plugins()['$1']['Version'] ?? wp_get_theme('$1')->get('Version');"; }
+up() { wpe "wp_set_current_user(1); echo wp_json_encode(wp_get_ability('classic-monks/update-$1')->execute(array('$2' => '$3')));"; }
+for pair in "plugin plugin_file $P_SAME same" "plugin plugin_file $P_OLD older" "theme stylesheet $T_SAME same" "theme stylesheet $T_OLD older"; do
+	read -r kind key target which <<<"$pair"
+	before=$(ver "$target")
+	R=$(up "$kind" "$key" "$target")
+	if [ "$which" = same ]; then want="^No newer version is offered\\. .+ is already at $before\\.\$"; else want="^The version offered \\(0\\.0\\.1\\) is older than the installed $before, so nothing was changed\\.\$"; fi
+	check "stale: update-$kind $which offer not updated" "$(jq -c '[.updated, .previous_version == .version]' <<<"$R")" '[false,true]'
+	check "stale: update-$kind $which offer message"     "$(jq -r '.message' <<<"$R" | grep -cE "$want")" 1
+	check "stale: update-$kind $which version unchanged" "$(ver "$target")" "$before"
+done
 rm -f "$STALE"
 
 # --- M5 update-translations: one pack that can't download
