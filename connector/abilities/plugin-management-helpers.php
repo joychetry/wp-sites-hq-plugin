@@ -28,6 +28,19 @@ function wpshq_ai_require_plugin_management_files() {
 }
 
 /**
+ * Whether an update offer from the update_plugins or update_themes transient is newer than what is installed.
+ * Some premium updaters offer the installed (or an older) version; WordPress lists those, the connector does not.
+ *
+ * @param mixed  $offer     Transient response entry (plugin offers are objects, theme offers arrays).
+ * @param string $installed Installed version.
+ * @return bool
+ */
+function wpshq_ai_is_newer_offer( $offer, $installed ) {
+	$new = (string) ( ( (array) $offer )['new_version'] ?? '' );
+	return '' !== $new && version_compare( $new, (string) $installed, '>' );
+}
+
+/**
  * Get a stable slug from a plugin file path.
  *
  * @since 1.2.0

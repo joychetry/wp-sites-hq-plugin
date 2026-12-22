@@ -181,7 +181,16 @@ function wpshq_execute_get_plugins( $input = array() ) {
 	$updates_checked_at = ( is_object( $update_plugins ) && ! empty( $update_plugins->last_checked ) )
 		? gmdate( 'c', (int) $update_plugins->last_checked )
 		: '';
-	$updates_count      = count( $update_response );
+
+	// Only offers newer than the installed version count, as in list-updates.
+	$update_response = array_filter(
+		$update_response,
+		function ( $offer, $file ) use ( $all_plugins ) {
+			return isset( $all_plugins[ $file ] ) && wpshq_ai_is_newer_offer( $offer, $all_plugins[ $file ]['Version'] ?? '' );
+		},
+		ARRAY_FILTER_USE_BOTH
+	);
+	$updates_count   = count( $update_response );
 
 	$plugins                = array();
 	$active_count           = 0;

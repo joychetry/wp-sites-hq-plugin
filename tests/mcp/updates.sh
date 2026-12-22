@@ -3,7 +3,8 @@
 # Fake offers are written into WordPress's update transients, so nothing depends on WordPress.org. Run: bash tests/mcp/updates.sh
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/oauth-lib.sh"
-trap 'rm -f "${OAUTH_JARS[@]}"; wpe "delete_site_transient(\"update_core\"); delete_site_transient(\"update_plugins\"); delete_site_transient(\"update_themes\");" >/dev/null; revoke "$MCP_UUID"; revoke "$PLAIN_UUID"' EXIT
+STALE="$SITE_ROOT/wp-content/mu-plugins/zz-cm-stale-offers.php"
+trap 'rm -f "$STALE" "${OAUTH_JARS[@]}"; wpe "delete_site_transient(\"update_core\"); delete_site_transient(\"update_plugins\"); delete_site_transient(\"update_themes\");" >/dev/null; revoke "$MCP_UUID"; revoke "$PLAIN_UUID"' EXIT
 sc() { jq -c ".result.structuredContent$2" <<<"$1"; }
 
 # 9.9.0 offered in en_US and de_DE, a plugin and a theme update, and one translation pack whose package can't download.
@@ -32,6 +33,49 @@ check 'theme update listed'                "$(sc "$L" ".themes[] | select(.style
 check 'translation listed'                 "$(sc "$L" '.translations[0] | [.type, .slug, .language]')" '["core","default","de_DE"]'
 check 'last_checked reported'              "$(sc "$L" '.last_checked.core > 0')" true
 check 'read only: no approval'             "$L" '!~"cause":"approval"'
+
+# --- Stale offers (wp-sites-hq#48): premium updaters can offer the installed version, or an older one.
+# A mu-plugin adds both, for a plugin and a theme each, next to the newer akismet and theme offers above.
+mkdir -p "$(dirname "$STALE")"
+cat >"$STALE" <<'PHP'
+<?php
+// Test fixture (tests/mcp/updates.sh): offers the installed version and an older one.
+add_filter( 'site_transient_update_plugins', function ( $t ) {
+	if ( ! is_object( $t ) ) { return $t; }
+	require_once ABSPATH . 'wp-admin/includes/plugin.php';
+	$others = array_diff( array_keys( get_plugins() ), array( 'akismet/akismet.php', 'wp-sites-hq/wp-sites-hq.php' ) );
+	$all    = get_plugins();
+	foreach ( array_combine( array_slice( array_values( $others ), 0, 2 ), array( 'same', 'older' ) ) as $file => $kind ) {
+		$t->response[ $file ] = (object) array( 'slug' => dirname( $file ), 'plugin' => $file, 'new_version' => 'same' === $kind ? $all[ $file ]['Version'] : '0.0.1', 'package' => '' );
+	}
+	return $t;
+} );
+add_filter( 'site_transient_update_themes', function ( $t ) {
+	if ( ! is_object( $t ) ) { return $t; }
+	$themes = array_diff_key( wp_get_themes(), array( 'twentytwentyfour' => 1 ) );
+	foreach ( array_combine( array_slice( array_keys( $themes ), 0, 2 ), array( 'same', 'older' ) ) as $slug => $kind ) {
+		$t->response[ $slug ] = array( 'theme' => $slug, 'new_version' => 'same' === $kind ? $themes[ $slug ]->get( 'Version' ) : '0.0.1', 'package' => '' );
+	}
+	return $t;
+} );
+PHP
+check 'fixture offers 3 plugins'           "$(wpe 'echo count(get_site_transient("update_plugins")->response);')" 3
+check 'fixture offers 3 themes'            "$(wpe 'echo count(get_site_transient("update_themes")->response);')" 3
+L=$(call list-updates)
+check 'stale: only the newer plugin listed' "$(sc "$L" '.plugins | map(.plugin)')" '["akismet/akismet.php"]'
+check 'stale: only the newer theme listed'  "$(sc "$L" '.themes | map(.stylesheet)')" "[\"$STYLE\"]"
+check 'stale: counts match'                 "$(sc "$L" '.counts | [.plugins, .themes]')" '[1,1]'
+S=$(call get-site-snapshot)
+check 'stale: snapshot plugin updates'      "$(sc "$S" '| [.plugins[] | select(.update != null) | [.plugin, .update]]')" '[["akismet/akismet.php","99.0"]]'
+check 'stale: snapshot theme updates'       "$(sc "$S" '| [.themes[] | select(.update != null) | [.stylesheet, .update]]')" "[[\"$STYLE\",\"99.0\"]]"
+check 'stale: snapshot counts match'        "$(sc "$S" '.updates.counts | [.plugins, .themes]')" '[1,1]'
+G=$(wpe 'wp_set_current_user(1); echo wp_json_encode(wp_get_ability("classic-monks/get-plugins")->execute(array()));')
+check 'stale: get-plugins flags the newer one' "$(jq -c '[.plugins[] | select(.update_available) | .file]' <<<"$G")" '["akismet/akismet.php"]'
+check 'stale: get-plugins counts match'     "$(jq -c '[.updates_count, .filtered_updates_count]' <<<"$G")" '[1,1]'
+check 'stale: stale offer shows installed version' "$(jq -c '[.plugins[] | select(.update_available | not) | .available_version == .current_version] | all' <<<"$G")" true
+T=$(wpe 'wp_set_current_user(1); echo wp_json_encode(wp_get_ability("classic-monks/list-themes")->execute());')
+check 'stale: list-themes update versions'  "$(jq -c '[.themes[] | select(.update_version != "") | [.stylesheet, .update_version]]' <<<"$T")" "[[\"$STYLE\",\"99.0\"]]"
+rm -f "$STALE"
 
 # --- M5 update-translations: one pack that can't download
 U=$(call update-translations)
