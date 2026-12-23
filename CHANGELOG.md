@@ -5,12 +5,18 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-23
+
 - Connector 1.0.7: a plugin or theme whose own updater keeps offering the
   version that is already installed (seen with Admin and Site Enhancements Pro)
   is no longer reported as an update, so WP Sites HQ stops listing
   "9.5.3 -> 9.5.3" after the update ran. The update tools also refuse such
   offers instead of reinstalling the same version or downgrading. Reported by
   kwsim539 (wp-sites-hq#48).
+- WordPress 7.2: the undo permission check and approvals pass input through
+  `WP_Ability::prepare_input()` before `check_permissions()`, the way 7.2
+  expects (falls back to `normalize_input()` on
+  7.1) (#25).
 
 ## 0.4.0 - 2026-12-10
 
