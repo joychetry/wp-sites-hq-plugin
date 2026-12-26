@@ -92,7 +92,7 @@ check 'a fatal page is not ok' "$(sc "$R" '.ok')" false
 check 'the fatal is reported as PHP logs it' "$(sc "$R" '.fatal')" '~PHP Fatal error: Uncaught Error: Call to undefined function cm_m10_no_such_function() in ABSPATH/wp-content/mu-plugins/cm-m10-test.php on line '
 check 'the server path is masked' "$(sc "$R" '.fatal')" "!~$SITE_ROOT"
 check 'the fatal page answers 500' "$(sc "$R" '.status')" 500
-for p in 'shop' '//evil.example/' 'http://evil.example/' '/\\evil.example' '/a b'; do
+for p in 'shop' '//evil.example/' 'http://evil.example/' '/\\evil.example' '/a b' '/../wp-admin/' '/a/%2e%2E/b' $'/shop\n' $'/shop\x01'; do
     err "get-http-status refuses path $p" "$(call get-http-status "$(jq -nc --arg p "$p" '{path: $p}')")"
 done
 
@@ -153,7 +153,7 @@ check 'version 1.0 is back on disk' "$(disk)" 1.0
 check 'the plugin is still active' "$(active)" yes
 check 'home answers 200 after the rollback' "$(code "$SITE/")" 200
 check 'no .maintenance left' "$([[ -f $SITE_ROOT/.maintenance ]] && echo yes || echo no)" no
-check 'the update list is read again after the rollback' "$(wpe '$t = get_option("_site_transient_update_plugins"); echo empty( $t->last_checked ) ? "no" : "yes";')" yes
+check 'the update list is read again after the rollback' "$(wpe '$t = get_site_option("_site_transient_update_plugins"); echo empty( $t->last_checked ) ? "no" : "yes";')" yes
 # When no scrape has the fatal, the reason still names it, from the error log.
 wpe "update_option('cm_m10_clear', 1);" >/dev/null
 R=$(up ',"safe":true')

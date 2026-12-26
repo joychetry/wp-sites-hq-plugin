@@ -65,21 +65,41 @@ function wpshq_register_get_http_status_ability() {
 
 function wpshq_execute_get_http_status( $input = array() ) {
 	$path = isset( $input['path'] ) ? (string) $input['path'] : '/';
-	// Only a path on this site: no scheme, no "//host", no backslash tricks, no whitespace.
-	if ( ! preg_match( '#^/(?![/\\\\])[^\s\\\\]*$#', $path ) || false !== strpos( $path, '://' ) ) {
-		return new WP_Error( 'cm_invalid_path', __( 'The path must start with a single "/" and be a path on this site, like "/" or "/shop/".', 'wp-sites-hq' ) );
-	}
-	return wpshq_ai_http_status( $path );
+	return wpshq_ai_is_site_path( $path ) ? wpshq_ai_http_status( $path ) : wpshq_ai_invalid_path_error();
+}
+
+/**
+ * Whether this is only a path on this site: no scheme, no "//host", no backslash tricks, no whitespace or control
+ * characters (a trailing newline too), no way up out of a site in a subfolder.
+ *
+ * @param mixed $path Path from input.
+ * @return bool
+ */
+function wpshq_ai_is_site_path( $path ) {
+	return is_string( $path )
+		&& preg_match( '#^/(?![/\\\\])[^\s\\\\\x00-\x20\x7f]*$#D', $path )
+		&& false === strpos( $path, '://' )
+		&& ! preg_match( '#/\.\.(?:[/?\#]|$)#', str_ireplace( array( '%2e', '%2f', '%5c' ), array( '.', '/', '/' ), $path ) );
+}
+
+/**
+ * What a tool answers to a path wpshq_ai_is_site_path() refuses.
+ *
+ * @return WP_Error
+ */
+function wpshq_ai_invalid_path_error() {
+	return new WP_Error( 'cm_invalid_path', __( 'The path must start with a single "/" and be a path on this site, like "/" or "/shop/".', 'wp-sites-hq' ) );
 }
 
 /**
  * GETs home_url( $path ) from the site with WordPress' fatal error scrape, like
- * WP_Automatic_Updater::has_fatal_error(). Shared with update-plugin's safe mode.
+ * WP_Automatic_Updater::has_fatal_error(). Shared with the safe updates.
  *
- * @param string $path Path starting with "/".
+ * @param string $path    Path starting with "/".
+ * @param int    $timeout Seconds to wait for the answer.
  * @return array url, status, ok, ms, fatal, error, maintenance.
  */
-function wpshq_ai_http_status( $path = '/' ) {
+function wpshq_ai_http_status( $path = '/', $timeout = 30 ) {
 	$upgrading   = wpshq_ai_maintenance_upgrading();
 	$maintenance = null !== $upgrading && ( time() - $upgrading ) < 10 * MINUTE_IN_SECONDS;
 	// In maintenance mode only the key derived from $upgrading gets past wp_maintenance().
@@ -104,7 +124,7 @@ function wpshq_ai_http_status( $path = '/' ) {
 			$url
 		),
 		array(
-			'timeout'     => 30,
+			'timeout'     => $timeout,
 			'redirection' => 0,
 			'sslverify'   => $sslverify,
 			'cookies'     => array(),
