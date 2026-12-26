@@ -5,6 +5,25 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+- Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in
+  safe mode, it now also loads the pages you choose, such as your shop or
+  contact page, and the part of WordPress other apps talk to. If the update
+  breaks one of them, the old version goes straight back. Themes have this
+  check too. A page that was already broken before the update is left out and
+  named in the result.
+- The previous version of a plugin or theme is kept for 14 days after an update
+  made through WP Sites HQ, so you can go back to it later, premium plugins
+  included. Only the latest previous version is kept, in a folder visitors
+  cannot open, and it is deleted with the plugin. If there is no room for the
+  copy, the update still finishes and the result says no copy was kept.
+- AI apps can list a WordPress.org plugin's versions and go back to one of them
+  without Classic Monks Pro. With Classic Monks Pro active, its own rollback is
+  used.
+- An update can be tied to one version: if a different one is on offer by then,
+  nothing is changed.
+- Fixed: an update that fails for a plugin made of a single file can no longer
+  put the other plugins on the site at risk.
+
 ## 0.4.1 - 2026-12-23
 
 - Connector 1.0.7: a plugin or theme whose own updater keeps offering the

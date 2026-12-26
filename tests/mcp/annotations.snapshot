@@ -37,6 +37,7 @@ classic-monks/install-theme false true true
 classic-monks/install-zip false false false
 classic-monks/list-ai-activity true false true
 classic-monks/list-pending-approvals true false true
+classic-monks/list-plugin-versions true false true
 classic-monks/list-post-types true false true
 classic-monks/list-revisions true false true
 classic-monks/list-taxonomies true false true
@@ -45,8 +46,10 @@ classic-monks/list-updates true false true
 classic-monks/moderate-comment false true true
 classic-monks/replace-media false true false
 classic-monks/reply-to-comment false false false
+classic-monks/restore-previous-version false true false
 classic-monks/restore-replaced-media false true false
 classic-monks/restore-revision false true true
+classic-monks/rollback-plugin false true false
 classic-monks/search-plugins true false true
 classic-monks/send-password-reset false false false
 classic-monks/set-maintenance-mode false false true

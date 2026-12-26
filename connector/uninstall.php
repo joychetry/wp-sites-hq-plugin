@@ -7,8 +7,9 @@
  * - credentials (MCP Application Passwords, OAuth tokens, per-connection meta)
  *   go only when no other plugin that runs the connector is active, since
  *   nothing would confine them any more;
- * - the activity log and the on/off option go only when no other plugin that
- *   bundles the connector is installed, so switching plugins keeps them.
+ * - the activity log, the on/off option and the plugin and theme versions kept
+ *   after updates go only when no other plugin that bundles the connector is
+ *   installed, so switching plugins keeps them.
  *
  * @package WPSitesHQ\Connector
  */
@@ -79,6 +80,13 @@ function wpshq_connector_uninstall( $self ) {
 		delete_metadata( 'user', 0, $key, '', true );
 	}
 
+	if ( ! $others ) {
+		if ( ! function_exists( 'wpshq_kept_uninstall' ) ) {
+			require_once __DIR__ . '/kept-versions.php';
+		}
+		wpshq_kept_uninstall();
+	}
+
 	$sites = is_multisite() ? get_sites(
 		array(
 			'fields' => 'ids',
@@ -97,6 +105,7 @@ function wpshq_connector_uninstall( $self ) {
 			$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'cm_ai_log' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.DirectDatabaseQuery.SchemaChange -- the connector's own table
 			delete_option( 'cm_ai_log_db_version' );
 			delete_option( 'cm_mcp_enabled' );
+			wp_clear_scheduled_hook( 'wpshq_kept_prune' );
 		}
 		if ( $site_id ) {
 			restore_current_blog();

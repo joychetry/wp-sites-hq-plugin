@@ -46,6 +46,8 @@ final class WPSHQ_Connector {
 		foreach ( wpshq_connector_copies() as $host ) {
 			register_deactivation_hook( $host['file'], array( __CLASS__, 'on_host_deactivated' ) );
 		}
+		// Kept copies are cleaned up even while the connector is off.
+		add_action( 'wpshq_kept_prune', array( __CLASS__, 'prune_kept_versions' ) );
 		$enabled = self::enabled();
 		/**
 		 * Whether the abilities and the activity log load while the endpoint is off, for a host's own
@@ -61,6 +63,14 @@ final class WPSHQ_Connector {
 			require_once __DIR__ . '/mcp/class-mcp-server.php';
 		}
 		add_action( 'wp_abilities_api_init', array( __CLASS__, 'register_host_abilities' ), 20 );
+	}
+
+	/**
+	 * Daily cleanup of the plugin and theme versions kept after updates.
+	 */
+	public static function prune_kept_versions() {
+		require_once __DIR__ . '/kept-versions.php';
+		wpshq_kept_prune();
 	}
 
 	/**

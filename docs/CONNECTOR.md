@@ -70,6 +70,36 @@ The connector never calls host code by name. A host registers callbacks instead:
   } );
   ```
 
+## Safe updates and kept versions
+
+New in 1.1.0. `connector/safe-updates.php` replaces a plugin or theme, checks
+the site and puts the old files back; `connector/kept-versions.php` keeps the
+old files after an update that worked.
+
+- **Tools.** `update-plugin` and `update-theme` take `check_paths` (up to 5
+  paths), `expect_version` and `safe`. `restore-previous-version` puts the kept
+  copy back and only answers WP Sites HQ's own connection, not an AI app,
+  another Application Password or a browser session.
+- **Rollback tools and hosts.** The connector registers its own
+  `list-plugin-versions` and `rollback-plugin` on `wp_abilities_api_init` at
+  priority 30, each only when `wp_has_ability()` says no host did. A host that
+  has its own registers it on `wpshq_register_abilities`, which runs before that
+  (Classic Monks Pro does), and the host's tool is used.
+- **Where copies live.** `wp-content/wpshq-kept-<32 hex>/{plugins,themes}/<slug>`.
+  The name is random and stored in the site option `wpshq_kept_dir`; the index
+  is the site option `wpshq_kept`. Neither is autoloaded. `.htaccess` and
+  `web.config` refuse visitors; nginx ignores both, so there the name nobody
+  can guess is the protection. Do not print it: the activity log hides it.
+  While an update is checked, the old files wait in `held/` there: WordPress's
+  weekly cleanup can empty `upgrade-temp-backup` at any moment.
+- **How long.** One copy per plugin or theme for 14 days. The daily event
+  `wpshq_kept_prune` deletes older ones. `wpshq_connector_uninstall()` deletes
+  the folder, both options and the event when no other installed plugin bundles
+  the connector.
+- **Maintenance mode** is lifted on every way out, also after a fatal error or
+  a timeout. Only a PHP process killed from outside leaves it on, until
+  WordPress ignores it after 10 minutes.
+
 ## Renaming again
 
 `bin/connector-prefix.php` did the rename with PHP's tokenizer: it changes
