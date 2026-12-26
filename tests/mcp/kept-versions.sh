@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Kept versions: the store, restore-previous-version, who may use it, attacks on it, the 14 days.
+# Kept versions: the store, restore-previous-version, rollback-plugin and list-plugin-versions (the fallbacks for sites
+# without Classic Monks Pro), who may use them, attacks on them, the 14 days. Needs WordPress.org (Akismet's releases).
 # (kept-apache.sh asks a real Apache for the kept files.)
 # Run: bash tests/mcp/kept-versions.sh
 . "$(dirname "$0")/lib.sh"
@@ -76,6 +77,39 @@ chmod 755 "$PLUGINS"
 check 'no write access: says what is installed' "$R" '~CM RB Plugin 1.0 could not be put back: WordPress could not move the files. Version 1.1 is still installed.'
 check 'no write access: 1.1 works on, the copy is still there' "$(ver plugins/$PF) $(wpe "echo is_plugin_active('$PF') ? 'on' : 'off';") $(kept_version plugin $PF)" '1.1 on "1.0"'
 no_maintenance 'failed restore'
+
+# --- The fallback tools
+L=$(op list-plugin-versions "{\"plugin\":\"$PF\"}")
+check 'list: the kept version of a premium plugin' "$(sc "$L" '[.plugin, .installed, .latest, .skip_updates, .source, .versions, .notice]')" "[\"$PF\",\"1.1\",\"\",false,\"saved\",[{\"version\":\"1.0\",\"source\":\"archive\",\"current\":false}],\"\"]"
+check 'rollback-plugin needs approval, also for a trusted app' "$(call rollback-plugin "{\"plugin\":\"$PF\",\"version\":\"1.0\"}")" '~"cause":"approval"'
+rb() { op rollback-plugin "$(jq -nc --arg p "$1" --arg v "$2" '{plugin: $p, version: $v}')"; }
+check 'never upgrades'                     "$(rb $PF 1.1)$(rb $PF 9.0)" '~is not older than the installed 1.1'
+for v in 0.9 '1.0.zip/../../x' '1.0?x' '0/../../evil'; do check "premium plugin: version $v is not available" "$(rb $PF "$v")" '~cm_rollback_version'; done
+for p in ../../wp-config.php cm-rb-plugin/../x.php /etc/passwd cm-rb-plugin; do check "plugin $p is not installed" "$(rb $p 1.0)" '~cm_rollback_not_installed'; done
+check 'the plugin that runs the connection is refused' "$(rb wp-sites-hq/wp-sites-hq.php 0.1)" '~cm_rollback_self'
+state "update_option('cm_rb_bad_version', 'Plugin 1.0');"
+R=$(rb $PF 1.0)
+check 'an older version that breaks the site: the newer one comes back' "$R" '~Version 1.0 broke the site, so 1.1 was put back. The home page answered 500'
+check 'and works' "$(ver plugins/$PF) $(wpe "echo is_plugin_active('$PF') ? 'on' : 'off';") $(leftovers)" '1.1 on 0'
+no_maintenance 'broken rollback'
+state "delete_option('cm_rb_bad_version');" # before 1.0 is on disk again: it would break WP-CLI too
+reset_fixtures; op update-plugin "{\"plugin_file\":\"$PF\"}" >/dev/null
+check 'rollback-plugin uses the kept copy' "$(sc "$(rb $PF 1.0)" '[.plugin, .from, .to, .message]')" "[\"$PF\",\"1.1\",\"1.0\",\"CM RB Plugin 1.0 was put back.\"]"
+check 'a plugin without copies: says why' "$(op list-plugin-versions "{\"plugin\":\"$PF\"}")" '~This plugin is not on WordPress.org'
+# A real plugin: older releases from WordPress.org.
+AK=akismet/akismet.php; AKV=$(ver plugins/$AK)
+L=$(op list-plugin-versions "{\"plugin\":\"$AK\"}")
+check 'Akismet: at most 20 older releases, newest first' "$(sc "$L" "[.source, (.versions | length), ([.versions[].source] | unique), ([.versions[].version] | index(\"$AKV\")), (.versions[0].version != .versions[19].version)]")" '["wporg",20,["wporg"],null,true]'
+OLDER=$(sc "$L" '.versions[0].version' | tr -d '"')
+state "update_option('cm_rb_fail', 1); activate_plugin('$AK', '', false, true);"
+ak() { echo "$(ver plugins/$AK) $(wpe "echo is_plugin_active('$AK') ? 'on' : 'off';") $(leftovers)"; }
+check 'Akismet: a failed install fails' "$(rb $AK "$OLDER")" '~cm rb failed install'
+check '... and changes nothing: still there, still on' "$(ak)" "$AKV on 0"
+state "delete_option('cm_rb_fail');"
+check 'Akismet: back to an older release' "$(sc "$(rb $AK "$OLDER")" '[.from, .to]') $(ver plugins/$AK)" "[\"$AKV\",\"$OLDER\"] $OLDER"
+check '... and it is still on, nothing left' "$(ak)" "$OLDER on 0"
+state "deactivate_plugins('$AK', true);"
+no_maintenance 'WordPress.org rollback'
 
 # --- 14 days
 reset_fixtures; op update-plugin "{\"plugin_file\":\"$PF\"}" >/dev/null; op update-theme '{"stylesheet":"cm-rb-child"}' >/dev/null

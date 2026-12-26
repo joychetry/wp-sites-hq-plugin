@@ -46,6 +46,7 @@ function wpshq_load_ability_files() {
 		'deactivate-plugin.php',
 		'update-plugin.php',             // update-plugin and update-theme run through ../safe-updates.php
 		'restore-previous-version.php',  // Operator grants only: puts a kept copy (../kept-versions.php) back
+		'rollback-plugin.php',           // Also list-plugin-versions; only when no host registers them (Classic Monks Pro does)
 		'get-http-status.php',           // WP Sites HQ M10: loopback check with the fatal error scrape
 		'get-error-log-since.php',       // WP Sites HQ M10
 		'set-maintenance-mode.php',      // WP Sites HQ M10

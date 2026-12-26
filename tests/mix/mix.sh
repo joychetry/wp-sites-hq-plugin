@@ -37,7 +37,7 @@ site() {
     w core install --url="$SITE" --title='Mix' --admin_user=admin --admin_password=admin --admin_email=admin@example.com --skip-email --quiet
     w rewrite structure '/%postname%/' --quiet
     rsync -a --exclude=.git --exclude=node_modules --exclude=dist --exclude=tests "$MC_DIR/" "$ROOT/wp-content/plugins/wp-sites-hq/"
-    rsync -a --exclude=.git --exclude=node_modules --exclude=dist --exclude=tests "$FREE/" "$ROOT/wp-content/plugins/classic-monks/"
+    [[ -z $HAS_FREE ]] || rsync -a --exclude=.git --exclude=node_modules --exclude=dist --exclude=tests "$FREE/" "$ROOT/wp-content/plugins/classic-monks/"
     rsync -a --exclude=.git --exclude=node_modules --exclude=dist --exclude=tests --exclude=build "$PRO/" "$ROOT/wp-content/plugins/classic-monks-pro/"
     curl -s -o /dev/null "$SITE/" && { echo "port $PORT is already in use (set CM_PORT)"; exit 1; }
     PHP_CLI_SERVER_WORKERS=4 php -S "127.0.0.1:$PORT" -t "$ROOT" "$MC_DIR/tests/mcp/router.php" >"$ROOT/server.log" 2>&1 &
@@ -73,11 +73,41 @@ works() {
     check "$1: get-hq-status runs" "$(tool get-hq-status)" ok
 }
 bump() { echo "<?php if ( ! defined( 'ABSPATH' ) ) { exit; } return '$2';" >"$ROOT/wp-content/plugins/$1/connector/version.php"; }
-ver() { sed -n "s/^return '\(.*\)';/\1/p" "$1/connector/version.php"; }
+ver() { sed -n "s/^return '\(.*\)';/\1/p" "$1/connector/version.php" 2>/dev/null; }
+# Free only takes part when its checkout bundles a connector that knows this loader (1.0.0 or later).
+HAS_FREE=; grep -qs wpshq_connector_register "$FREE/connector/load.php" && HAS_FREE=1
 LIB=$(ver "$MC_DIR") FREE_LIB=$(ver "$FREE") PRO_LIB=$(ver "$PRO")
 # win NAME1 VERSION1 NAME2 VERSION2: what booted() shows for two copies loaded in this order (higher wins, a tie the first).
 win() { [[ $(printf '%s\n' "$2" "$4" | sort -V | tail -1) == "$2" ]] && echo "1 $2 $1" || echo "1 $4 $3"; }
 
+# rollback_tools: how often each rollback tool is registered, whose rollback-plugin it is, and complaints from WordPress.
+rollback_tools() {
+    wpe '$wrong = 0; add_action("doing_it_wrong_run", function () use (&$wrong) { $wrong++; });
+        $all = wp_get_abilities(); $n = array();
+        foreach (array("rollback-plugin", "list-plugin-versions", "restore-previous-version") as $t) $n[] = isset($all["classic-monks/$t"]) ? 1 : 0;
+        $cb = new ReflectionProperty("WP_Ability", "execute_callback");
+        echo implode("", $n), " ", $cb->getValue($all["classic-monks/rollback-plugin"]), " ", $cb->getValue($all["classic-monks/list-plugin-versions"]), " wrong:", $wrong;'
+    echo " logged:$(cat "$ROOT/wp-content/debug.log" 2>/dev/null | grep -c 'called <strong>incorrectly')" # every request so far, not only this one
+}
+PRO_TOOLS='111 cm_execute_rollback_plugin cm_execute_list_plugin_versions wrong:0 logged:0'
+OWN_TOOLS='111 wpshq_execute_rollback_plugin wpshq_execute_list_plugin_versions wrong:0 logged:0'
+# update_and_back: a plugin that is not on WordPress.org updates to 1.1 (kept?) and goes back to the kept 1.0.
+update_and_back() {
+    wpe '$d = WP_PLUGIN_DIR . "/mix-plugin"; wp_mkdir_p($d); $f = "mix-plugin/mix-plugin.php";
+        $php = function ($v) { return "<?php\n/**\n * Plugin Name: Mix\n * Version: $v\n */\n"; };
+        file_put_contents(WP_PLUGIN_DIR . "/" . $f, $php("1.0")); $zip = get_temp_dir() . "mix-" . wp_generate_password(8, false) . ".zip";
+        $z = new ZipArchive(); $z->open($zip, ZipArchive::CREATE); $z->addFromString($f, $php("1.1")); $z->close();
+        add_filter("site_transient_update_plugins", function ($t) use ($f, $zip) { $t = is_object($t) ? $t : new stdClass(); $t->response = array($f => (object) array("slug" => "mix-plugin", "plugin" => $f, "new_version" => "1.1", "package" => $zip)); return $t; });
+        wp_set_current_user(1); wp_clean_plugins_cache();
+        $r = wp_get_ability("classic-monks/update-plugin")->execute(array("plugin_file" => $f, "force_update_check" => false));
+        echo is_wp_error($r) ? $r->get_error_message() : $r["version"] . ($r["kept"] ? " kept " : " not kept ");
+        $back = wpshq_ai_replace_item("plugin", $f, wpshq_ai_kept_install("plugin", $f, wpshq_kept_get("plugin", $f)), null, null, true);
+        echo is_wp_error($back) ? $back->get_error_message() : wpshq_ai_version_on_disk("plugin", $f); wp_delete_file($zip);'
+}
+
+if [[ -z $HAS_FREE ]]; then
+    echo "SKIP the sites with Classic Monks (Free): $FREE bundles no connector 1.x (set CM_FREE)"
+else
 site 'WP Sites HQ alone, then Free'
 on wp-sites-hq; enable; grant
 check 'MC alone boots one copy'        "$(booted)" "1 $LIB WP Sites HQ"
@@ -92,6 +122,7 @@ off wp-sites-hq
 check 'Free alone after MC removed'    "$(booted)" "1 $FREE_LIB Classic Monks Lite"
 works 'Free alone'
 echo "::endgroup::"
+fi
 
 site 'Pro alone, then WP Sites HQ'
 on classic-monks-pro; enable; pro_ai; grant
@@ -102,6 +133,12 @@ check '... Pro tools served'          "$(tool get-features)" ok
 on wp-sites-hq
 check 'Pro + MC: one copy, the higher version (a tie: the first loaded)' "$(booted)" "$(win 'Classic Monks Pro' "$PRO_LIB" 'WP Sites HQ' "$LIB")"
 works 'Pro + MC'
+check '... rollback tools, module off: Pro'"'"'s, once' "$(rollback_tools)" "$PRO_TOOLS"
+check '... module off: a kept version goes back' "$(update_and_back)" '1.1 kept 1.0'
+wpe 'cm_update_option("enable_plugin_theme_rollback", 1);'
+check '... rollback module on' "$(wpe 'echo function_exists("cm_rollback_installed_version") ? "on" : "off";')" on
+check '... rollback tools, module on: Pro'"'"'s, once' "$(rollback_tools)" "$PRO_TOOLS"
+check '... module on: a kept version goes back' "$(update_and_back)" '1.1 kept 1.0'
 bump wp-sites-hq 9.0.0
 check 'Pro + newer MC: MC runs'        "$(booted)" '1 9.0.0 WP Sites HQ'
 works 'Pro + newer MC'
@@ -112,8 +149,11 @@ works 'newer Pro + MC'
 off classic-monks-pro
 check 'MC alone after Pro removed'     "$(booted)" "1 $LIB WP Sites HQ"
 works 'MC after Pro'
+check '... rollback tools: the connector'"'"'s own' "$(rollback_tools)" "$OWN_TOOLS"
+check '... a kept version goes back' "$(update_and_back)" '1.1 kept 1.0'
 echo "::endgroup::"
 
+if [[ -n $HAS_FREE ]]; then
 site 'All three'
 on classic-monks-pro; enable; pro_ai; grant
 on wp-sites-hq classic-monks
@@ -132,6 +172,7 @@ on classic-monks-pro
 check 'switched back to Pro'           "$(booted)" "$(win 'Classic Monks Pro' "$PRO_LIB" 'WP Sites HQ' "$LIB")"
 works 'switched back to Pro'
 echo "::endgroup::"
+fi
 
 echo "$PASSED passed"
 ((FAIL)) && echo "SOME CHECKS FAILED" || echo "ALL PASSED"
