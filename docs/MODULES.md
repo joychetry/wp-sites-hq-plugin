@@ -135,6 +135,10 @@ Follow `Example/Ability.php`:
   `execute_callback` runs).
 - `permission_callback` with the same rule as the REST route. Share the logic
   in one class, like `RelatedPosts`.
+- An ability that replaces a plugin's or theme's files goes through
+  `wpshq_ai_replace_item()` in the connector, so the site is checked and the
+  old version is kept (see "Safe updates and kept versions" in
+  `docs/CONNECTOR.md`).
 - `meta.annotations.readonly` for abilities that change nothing,
   `meta.show_in_rest` to list it under `/wp-abilities/v1/abilities`.
 
