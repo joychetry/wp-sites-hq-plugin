@@ -45,6 +45,7 @@ classic-monks/list-updates true false true
 classic-monks/moderate-comment false true true
 classic-monks/replace-media false true false
 classic-monks/reply-to-comment false false false
+classic-monks/restore-previous-version false true false
 classic-monks/restore-replaced-media false true false
 classic-monks/restore-revision false true true
 classic-monks/search-plugins true false true

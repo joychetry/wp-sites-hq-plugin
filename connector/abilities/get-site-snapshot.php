@@ -22,7 +22,7 @@ function wpshq_register_get_site_snapshot_ability() {
 		array(
 			'label'               => __( 'Get Site Snapshot', 'wp-sites-hq' ),
 			'description'         => __(
-				'One call for a site overview: WordPress core (version, database version), PHP, database server, every plugin and theme (version, active, auto-update, available update), pending updates including translations (as list-updates), the last Site Health result, environment flags, and the file-system method: when filesystem.needs_credentials is true, installs and updates cannot run without FTP/SSH credentials, through these tools or any other.',
+				'One call for a site overview: WordPress core (version, database version), PHP, database server, every plugin and theme (version, active, auto-update, available update, and the earlier version kept on the site that it can go back to), pending updates including translations (as list-updates), the last Site Health result, environment flags, and the file-system method: when filesystem.needs_credentials is true, installs and updates cannot run without FTP/SSH credentials, through these tools or any other.',
 				'wp-sites-hq'
 			),
 			'category'            => 'system',
@@ -100,6 +100,7 @@ function wpshq_execute_get_site_snapshot() {
 			'network_active' => is_multisite() && is_plugin_active_for_network( $file ),
 			'auto_update'    => in_array( $file, $auto_plugins, true ),
 			'update'         => $plugin_updates[ $file ] ?? null,
+			'kept_version'   => wpshq_kept_get( 'plugin', $file )['version'] ?? null,
 		);
 	}
 
@@ -108,13 +109,14 @@ function wpshq_execute_get_site_snapshot() {
 	$themes        = array();
 	foreach ( wp_get_themes() as $stylesheet => $theme ) {
 		$themes[] = array(
-			'stylesheet'  => $stylesheet,
-			'name'        => $theme->get( 'Name' ),
-			'version'     => $theme->get( 'Version' ),
-			'active'      => get_stylesheet() === $stylesheet,
-			'parent'      => $theme->parent() ? $theme->get_template() : null,
-			'auto_update' => in_array( $stylesheet, $auto_themes, true ),
-			'update'      => $theme_updates[ $stylesheet ] ?? null,
+			'stylesheet'   => $stylesheet,
+			'name'         => $theme->get( 'Name' ),
+			'version'      => $theme->get( 'Version' ),
+			'active'       => get_stylesheet() === $stylesheet,
+			'parent'       => $theme->parent() ? $theme->get_template() : null,
+			'auto_update'  => in_array( $stylesheet, $auto_themes, true ),
+			'update'       => $theme_updates[ $stylesheet ] ?? null,
+			'kept_version' => wpshq_kept_get( 'theme', $stylesheet )['version'] ?? null,
 		);
 	}
 

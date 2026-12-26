@@ -20,7 +20,7 @@ function wpshq_register_update_plugin_ability() {
 		array(
 			'label'               => __( 'Update Plugin', 'wp-sites-hq' ),
 			'description'         => __(
-				"Updates an installed WordPress plugin when an update is available. Provide the plugin file, slug, or exact installed plugin name. \n\n## Required Parameters\n- Provide one of: **plugin_file**, **slug**, or **name**\n\n## Optional Parameters\n- **force_update_check**: Refresh WordPress update data before checking (default: true)\n- **safe**: For an active plugin, check the home page and the error log right after the update (in maintenance mode) and put the previous version back if the update broke the site (default: false)\n\n## Returns\nThe plugin file, name, previous version, current version, whether an update was applied, and a status message. With safe: checked, rolled_back, reason and the home page status.",
+				"Updates an installed WordPress plugin when an update is available. Provide the plugin file, slug, or exact installed plugin name. \n\n## Required Parameters\n- Provide one of: **plugin_file**, **slug**, or **name**\n\n## Optional Parameters\n- **force_update_check**: Refresh WordPress update data before checking (default: true)\n- **safe**: For an active plugin, load the home page, the REST API and check_paths before and after the update (in maintenance mode) and put the previous version back if the update broke one (default: false)\n- **check_paths**: Up to 5 more pages for safe to check, e.g. \"/shop/\"\n- **expect_version**: Update only if exactly this version is offered\n\n## Returns\nThe plugin file, name, previous version, current version, whether an update was applied, whether the previous version was kept on the site for 14 days (kept), and a status message. With safe: checked, rolled_back, reason, status, failed_path and unchecked_paths (pages that did not work before the update or could not be loaded).",
 				'wp-sites-hq'
 			),
 			'category'            => 'system',
@@ -49,6 +49,8 @@ function wpshq_register_update_plugin_ability() {
 						'default'     => false,
 						'description' => 'Check the site right after updating an active plugin and put the previous version back if the update broke it.',
 					),
+					'check_paths'        => wpshq_ai_check_paths_schema(),
+					'expect_version'     => wpshq_ai_expect_version_schema(),
 				),
 				'additionalProperties' => false,
 			),
@@ -64,11 +66,7 @@ function wpshq_register_update_plugin_ability() {
 					'network_active'   => array( 'type' => 'boolean' ),
 					'updated'          => array( 'type' => 'boolean' ),
 					'message'          => array( 'type' => 'string' ),
-					'checked'          => array( 'type' => 'boolean' ),
-					'rolled_back'      => array( 'type' => 'boolean' ),
-					'reason'           => array( 'type' => 'string' ),
-					'status'           => array( 'type' => 'integer' ),
-				),
+				) + wpshq_ai_safe_output_schema(),
 			),
 			'execute_callback'    => 'wpshq_execute_update_plugin',
 			'permission_callback' => function () {
@@ -96,6 +94,11 @@ function wpshq_register_update_plugin_ability() {
  */
 function wpshq_execute_update_plugin( $input ) {
 	wpshq_ai_require_plugin_management_files();
+
+	$paths = wpshq_ai_check_paths( $input );
+	if ( is_wp_error( $paths ) ) {
+		return $paths;
+	}
 
 	$resolved = wpshq_ai_resolve_installed_plugin( $input );
 	if ( is_wp_error( $resolved ) ) {
@@ -127,167 +130,44 @@ function wpshq_execute_update_plugin( $input ) {
 		return $state;
 	}
 
-	// upgrade() deactivates the plugin and leaves turning it back on to a wp-admin page that never loads here.
-	$was_active = is_plugin_active( $plugin_file );
-	$network    = is_plugin_active_for_network( $plugin_file );
-	// Nothing loads an inactive plugin, so safe mode only checks active ones.
-	$safe = ! empty( $input['safe'] ) && $was_active;
-
-	$upgrader = new Plugin_Upgrader( new Automatic_Upgrader_Skin() );
-	if ( $safe ) {
-		// As WP_Automatic_Updater: visitors wait while the new code is checked, and the check gets past the wait.
-		$log_offset = wpshq_ai_error_log_since()['offset'];
-		$upgrader->maintenance_mode( true );
-		register_shutdown_function( array( $upgrader, 'maintenance_mode' ), false ); // Off even if this request dies.
-	}
-	$result = $upgrader->upgrade( $plugin_file );
-
-	if ( is_wp_error( $result ) || ! $result ) {
-		// upgrade() may have turned it off already; the old files stay (or come back at shutdown), so it goes back on.
-		if ( $was_active ) {
-			wpshq_ai_mark_plugin_active( $plugin_file, $network );
-		}
-		if ( $safe ) {
-			$upgrader->maintenance_mode( false );
-		}
-	}
-
-	if ( is_wp_error( $result ) ) {
-		return $result;
-	}
-
-	if ( ! $result ) {
-		return new WP_Error(
-			'cm_plugin_update_failed',
-			__( 'Plugin update failed.', 'wp-sites-hq' ),
-			array( 'status' => 500 )
-		);
-	}
-
-	wp_clean_plugins_cache( true );
-	if ( $safe ) {
-		// Never load the new file here: if it fatals, this request dies before it can roll back.
-		wpshq_ai_mark_plugin_active( $plugin_file, $network );
-		$check = wpshq_ai_update_broke_site( $log_offset );
-		if ( '' !== $check['reason'] ) {
-			return wpshq_ai_roll_back_plugin_update( $upgrader, $plugin_file, $previous_version, $check );
-		}
-		$upgrader->maintenance_mode( false );
-		$reactivated = null;
-	} else {
-		// Silent, like core's reactivation after an update: the plugin was already active.
-		$reactivated = $was_active ? activate_plugin( $plugin_file, '', $network, true ) : null;
-	}
-	wp_update_plugins();
-
-	$all_plugins = get_plugins();
-	$plugin_data = isset( $all_plugins[ $plugin_file ] ) ? $all_plugins[ $plugin_file ] : $plugin_data;
-	$state       = wpshq_ai_get_plugin_state( $plugin_file, $plugin_data );
-
-	$state['previous_version'] = $previous_version;
-	$state['updated']          = true;
-	$state['message']          = is_wp_error( $reactivated )
-		/* translators: %s: why the plugin could not be activated. */
-		? sprintf( __( 'Plugin updated, but it could not be turned back on: %s', 'wp-sites-hq' ), $reactivated->get_error_message() )
-		: __( 'Plugin updated successfully.', 'wp-sites-hq' );
-	if ( ! empty( $input['safe'] ) ) {
-		$state['checked']     = $safe;
-		$state['rolled_back'] = false;
-		if ( $safe ) {
-			$state['status'] = $check['status'];
-		}
-	}
-
-	return $state;
-}
-
-/**
- * Loads the home page (with the fatal error scrape) and reads the error log after an update.
- *
- * @param int $log_offset Error log size before the update.
- * @return array status (home page) and reason ('' when the site works).
- */
-function wpshq_ai_update_broke_site( $log_offset ) {
-	sleep( 2 ); // As core: the loopback may otherwise still run the old code.
-	$home = wpshq_ai_http_status( '/' );
-	$log  = wpshq_ai_error_log_since( $log_offset );
-
-	// The scrape can miss the fatal (something cleared it at shutdown); the log line then names it.
-	$fatals = preg_grep( '/PHP (Fatal|Parse) error/', $log['lines'] );
-	$fatal  = $home['fatal'] ?? ( $fatals ? preg_replace( array( '/^\[[^\]]*\]\s*/', '/\s+/' ), array( '', ' ' ), reset( $fatals ) ) : null );
-
-	$reason = '';
-	if ( null !== $home['error'] ) {
-		/* translators: %s: why the request failed. */
-		$reason = sprintf( __( 'The home page did not answer after the update: %s', 'wp-sites-hq' ), $home['error'] );
-	} elseif ( null !== $home['fatal'] || $home['status'] >= 500 ) {
-		$reason = null !== $fatal
-			/* translators: 1: HTTP status, 2: the PHP error. */
-			? sprintf( __( 'The home page answered %1$d after the update: %2$s', 'wp-sites-hq' ), $home['status'], $fatal )
-			/* translators: %d: HTTP status. */
-			: sprintf( __( 'The home page answered %d after the update.', 'wp-sites-hq' ), $home['status'] );
-	} elseif ( $log['fatal'] ) {
-		$reason = null !== $fatal
-			/* translators: %s: the log line. */
-			? sprintf( __( 'The error log got a new fatal error after the update: %s', 'wp-sites-hq' ), $fatal )
-			: __( 'The error log got a new fatal error after the update.', 'wp-sites-hq' );
-	}
-
-	return array(
-		'status' => $home['status'],
-		'reason' => $reason,
-	);
-}
-
-/**
- * Puts the files from before the update back (the plugin stays active) and ends maintenance mode.
- * When that fails, turns the plugin off so the site works.
- *
- * @param Plugin_Upgrader $upgrader         The upgrader that ran the update (its backup lasts until shutdown).
- * @param string          $plugin_file      Plugin file.
- * @param string          $previous_version Version before the update.
- * @param array           $check            wpshq_ai_update_broke_site() result.
- * @return array|WP_Error
- */
-function wpshq_ai_roll_back_plugin_update( $upgrader, $plugin_file, $previous_version, $check ) {
-	$slug = dirname( $plugin_file );
-	// A plugin outside a folder ("hello.php") gets no backup; restoring slug "." would empty the plugins folder.
-	$restored = '.' !== $slug
-		&& is_dir( WP_CONTENT_DIR . '/upgrade-temp-backup/plugins/' . $slug )
-		&& true === $upgrader->restore_temp_backup(
+	$unexpected = wpshq_ai_unexpected_offer( $input, $offer );
+	if ( $unexpected ) {
+		return array_merge(
+			wpshq_ai_get_plugin_state( $plugin_file, $plugin_data ),
 			array(
-				array(
-					'dir'  => 'plugins',
-					'slug' => $slug,
-					'src'  => WP_PLUGIN_DIR,
-				),
-			)
-		);
-	if ( ! $restored ) {
-		deactivate_plugins( $plugin_file, true );
-		$upgrader->maintenance_mode( false );
-		return new WP_Error(
-			'cm_rollback_failed',
-			/* translators: %s: what failed after the update. */
-			sprintf( __( 'The update broke the site and the previous version could not be put back, so the plugin was turned off. %s', 'wp-sites-hq' ), $check['reason'] ),
-			array( 'status' => 500 )
+				'previous_version' => $previous_version,
+				'updated'          => false,
+			),
+			$unexpected
 		);
 	}
-	$upgrader->maintenance_mode( false );
-	wp_clean_plugins_cache( true );
-	wp_update_plugins(); // The upgrade emptied the update list: without this every other plugin's update is gone until the next check.
+
+	$safe = ! empty( $input['safe'] );
+	$done = wpshq_ai_replace_item(
+		'plugin',
+		$plugin_file,
+		static function ( $upgrader ) use ( $plugin_file ) {
+			return $upgrader->upgrade( $plugin_file );
+		},
+		$safe ? $paths : null,
+		array(
+			'name'    => (string) ( $plugin_data['Name'] ?? $plugin_file ),
+			'version' => $previous_version,
+		)
+	);
+	if ( is_wp_error( $done ) ) {
+		return $done;
+	}
 
 	$all_plugins = get_plugins();
-	$state       = wpshq_ai_get_plugin_state( $plugin_file, $all_plugins[ $plugin_file ] ?? array() );
+	$state       = wpshq_ai_get_plugin_state( $done['id'], $all_plugins[ $done['id'] ] ?? $plugin_data );
 
 	$state['previous_version'] = $previous_version;
-	$state['updated']          = false;
-	$state['checked']          = true;
-	$state['rolled_back']      = true;
-	$state['status']           = $check['status'];
-	$state['reason']           = $check['reason'];
-	/* translators: %s: what failed after the update. */
-	$state['message'] = sprintf( __( 'The update broke the site, so the previous version was put back. %s', 'wp-sites-hq' ), $check['reason'] );
+	$state['updated']          = ! $done['rolled_back'];
+	$state['message']          = is_wp_error( $done['reactivated'] )
+		/* translators: %s: why the plugin could not be activated. */
+		? sprintf( __( 'Plugin updated, but it could not be turned back on: %s', 'wp-sites-hq' ), $done['reactivated']->get_error_message() )
+		: __( 'Plugin updated successfully.', 'wp-sites-hq' );
 
-	return $state;
+	return array_merge( $state, wpshq_ai_safe_output( $done, $safe ) );
 }

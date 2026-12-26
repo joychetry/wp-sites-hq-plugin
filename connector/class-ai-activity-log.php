@@ -541,8 +541,10 @@ class WPSHQ_AI_Activity_Log {
 					'/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/s',
 					// Application password (six groups of four); a digit and a capital keep plain words out.
 					'/\b(?=[^\n]{0,28}\d)(?=[^\n]{0,28}[A-Z])[A-Za-z0-9]{4}(?: [A-Za-z0-9]{4}){5}\b/',
+					// The folder of kept versions: on nginx its name is what keeps visitors out.
+					'/\bwpshq-kept-[0-9a-f]{32}\b/',
 				),
-				array( '[redacted]', 'Bearer [redacted]', '[redacted]', '[redacted]' ),
+				array( '[redacted]', 'Bearer [redacted]', '[redacted]', '[redacted]', 'wpshq-kept-[redacted]' ),
 				$data
 			);
 		}
