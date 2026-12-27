@@ -30,8 +30,8 @@ ran() { # RESPONSE -> yes when any of it came from the tool
 
 L=$(brpc "$AT" tools/list)
 check "the app's own sign-in sees all four" "$(jq -c '[.result.tools[].name | select(startswith("backup-"))]' <<<"$L")" '["backup-list-files","backup-read-files","backup-read-rows","backup-start"]'
-# App 0.7.0 runs what a site marks read-only with its own sign-in when an agent asks (agents.rs, tool_names() and agent_call()).
-check 'app 0.7.0 would not call any read-only' "$(jq -c '[.result.tools[] | select(.annotations.readOnlyHint == true) | .name | select(startswith("backup-") or startswith("restore-"))]' <<<"$L")" '[]'
+# An app may run a read-only tool without asking anybody, so none of these is marked so.
+check 'none is marked read-only' "$(jq -c '[.result.tools[] | select(.annotations.readOnlyHint == true) | .name | select(startswith("backup-") or startswith("restore-"))]' <<<"$L")" '[]'
 
 check 'an agent sign-in does not see them'    "$(brpc "$AGT" tools/list)" '!~backup-'
 check 'a read-only sign-in does not see them' "$(brpc "$ROT" tools/list)" '!~backup-'
@@ -45,7 +45,7 @@ check 'and no longer as an editor'            "$(brpc "$DT" tools/list)" '!~back
 for t in "${TOOLS[@]}"; do
     a=${ARGS[$t]}
     RUN="$SITE/wp-json/wp-abilities/v1/abilities/classic-monks/$t/run"
-    check "$t: an agent sign-in (also app 0.7.0's)" "$(ran "$(bcall "$AGT" "$t" "$a")") $(bcall "$AGT" "$t" "$a" | jq -r .error.message)" "refused Unknown tool: $t"
+    check "$t: an agent sign-in" "$(ran "$(bcall "$AGT" "$t" "$a")") $(bcall "$AGT" "$t" "$a" | jq -r .error.message)" "refused Unknown tool: $t"
     check "$t: a read-only sign-in"         "$(ran "$(bcall "$ROT" "$t" "$a")")" refused
     check "$t: an MCP password"             "$(ran "$(call "$t" "$a")")" refused
     check "$t: an administrator made editor" "$(ran "$(bcall "$DT" "$t" "$a")")" refused
@@ -60,7 +60,7 @@ for t in "${TOOLS[@]}"; do
     check "$t: its function called directly" "$(wpe "wp_set_current_user(1); \$r = wpshq_execute_${t//-/_}(json_decode('$a', true)); echo is_wp_error(\$r) ? \$r->get_error_code() : 'ran';")" cm_operator_only
 done
 
-# A tool that runs others by name, called with the app's own sign-in (an agent's "read-only" call in app 0.7.0 is that).
+# Only the tool the app's message names runs, not one that another tool asks for.
 mkdir -p "$SITE_ROOT/wp-content/mu-plugins"
 cat >"$SITE_ROOT/wp-content/mu-plugins/cm-bk-proxy.php" <<'PHP'
 <?php
@@ -78,8 +78,8 @@ for t in "${TOOLS[@]}"; do
 done
 rm "$SITE_ROOT/wp-content/mu-plugins/cm-bk-proxy.php"
 
-# A plugin's tool that sends requests on: while it runs, through a batch, past the route, and from code it leaves for later,
-# also when it throws or ends the request. What came back goes to a file, because two of these have no answer.
+# The endpoint answers one message per request, also when another plugin's tool sends a second one, at any moment.
+# What came back goes to a file, because two of these have no answer.
 BACK=$(mktemp); OAUTH_JARS+=("$BACK")
 cat >"$SITE_ROOT/wp-content/mu-plugins/cm-bk-nested.php" <<PHP
 <?php

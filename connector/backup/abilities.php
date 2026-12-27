@@ -8,7 +8,7 @@
  * They read wp-config.php and every row, so who may call them is checked in five places: the ability is not in core's
  * REST API, the MCP tool list and tools/call hide it from every connection that is not the app's own (cm_operator_only),
  * its permission callback and its execute function both ask wpshq_backup_allowed(), and it is not marked read-only:
- * WP Sites HQ 0.7.0 runs read-only tools with its own sign-in when an AI agent asks.
+ * an app may run a read-only tool without asking anybody.
  *
  * @package WPSitesHQ\Connector
  */
@@ -44,7 +44,7 @@ function wpshq_backup_listed() {
 
 /**
  * The one check: the app's own sign-in called this very tool, for a user who may read everything.
- * "This very tool": not another tool that runs abilities by name, or a plugin's code during the app's request.
+ * "This very tool": the one the app's message names, and no other code of the request.
  *
  * @param string $tool Tool name.
  * @return bool
@@ -165,7 +165,7 @@ function wpshq_backup_register( $tool, $label, $description, $input, $required, 
 				'cm_structured_only' => true,
 				'cm_quiet'           => $quiet ? 'classic-monks/' . $quiet : false,
 				'annotations'        => array(
-					// It only reads, but saying so would open it to AI agents through WP Sites HQ 0.7.0.
+					// It only reads, but an app may run a read-only tool without asking anybody.
 					'readonly'    => false,
 					'destructive' => false,
 					'idempotent'  => true,
