@@ -45,12 +45,21 @@ rm "$CFG"
 
 # --- A row that would use up the memory of a small server is refused before it is fetched
 sql "CREATE TABLE wp_cmbk_big (id int PRIMARY KEY, t longtext) SELECT seq id, IF(seq = 3, REPEAT('wide', 3000000), IF(seq = 2, REPEAT('wide', 1500000), 'x')) t FROM seq_1_to_4"
+$CM_WP --path="$SITE_ROOT" config set WP_MAX_MEMORY_LIMIT 64M --quiet; sleep 3 # a host that gives no more; PHP looks at a changed file again after 2 seconds
 echo "<?php ini_set( 'memory_limit', '64M' );" >"$CFG"
 R=$(bk rows "$WORK/wide.sql" 4194304 wp_cmbk_big)
 check '64 MB: a row of 6 MB comes, one of 12 MB is said to be too large' "$(jq -c '[.rows.wp_cmbk_big, .errors, .halved]' <<<"$R")" '[2,{"wp_cmbk_big":"row_too_large"},0]'
 check 'and the next table still comes' "$(rows '{"tables":[{"name":"wp_cmbk_big","after":"k:32"},{"name":"wp_cmbk_parent"}]}' | jq -c '[.parts[] | [.error, .rows, .next]]')" '[["row_too_large",0,"k:32"],[null,1,null]]'
+$CM_WP --path="$SITE_ROOT" config set WP_MAX_MEMORY_LIMIT 128M --quiet; sleep 3
 echo "<?php ini_set( 'memory_limit', '128M' );" >"$CFG"
 check '128 MB: all of it comes' "$(bk rows "$WORK/wide.sql" 4194304 wp_cmbk_big | jq -c '[.rows, .errors]')" '[{"wp_cmbk_big":4},{}]'
+$CM_WP --path="$SITE_ROOT" config delete WP_MAX_MEMORY_LIMIT --quiet; sleep 3
+if [[ ! ${CM_PHP_INI:-} =~ memory_limit=([0-9]+M) ]]; then
+    echo "<?php ini_set( 'memory_limit', '64M' );" >"$CFG"
+    check '64 MB that the site may raise: all of it comes' "$(bk rows "$WORK/wide.sql" 4194304 wp_cmbk_big | jq -c '[.rows, .errors]')" '[{"wp_cmbk_big":4},{}]'
+else
+    $CM_WP --path="$SITE_ROOT" config set WP_MAX_MEMORY_LIMIT "${BASH_REMATCH[1]}" --quiet
+fi
 rm "$CFG"
 sql 'DROP TABLE wp_cmbk_big'
 

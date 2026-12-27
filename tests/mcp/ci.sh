@@ -63,6 +63,8 @@ define( 'WP_DEBUG_DISPLAY', false );
 define( 'AUTOMATIC_UPDATER_DISABLED', true );
 define( 'WP_AUTO_UPDATE_CORE', false );
 PHP
+# A small host's limit is one the site can't raise by itself.
+[[ ! ${CM_PHP_INI:-} =~ memory_limit=([0-9]+M) ]] || w config set WP_MAX_MEMORY_LIMIT "${BASH_REMATCH[1]}" --quiet
 w core install --url="$CM_SITE" --title='WP Sites HQ CI' --admin_user=admin --admin_password=admin --admin_email=admin@example.com --skip-email --quiet
 w rewrite structure '/%postname%/' --quiet
 # CM_MULTISITE=1: a subdirectory network; the plugin is network-activated. Only the main site is served.

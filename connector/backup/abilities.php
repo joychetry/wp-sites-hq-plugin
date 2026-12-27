@@ -83,6 +83,8 @@ function wpshq_backup_refusal( $tool ) {
 function wpshq_backup_limits() {
 	static $limits = null;
 	if ( null === $limits ) {
+		// A row has to fit into the memory whole. As much as the site gives its own admin pages, where the host allows it.
+		wp_raise_memory_limit( 'admin' );
 		$time    = (int) ini_get( 'max_execution_time' );
 		$seconds = $time > 0 ? max( 1, min( 20, intdiv( $time, 2 ) ) ) : 20;
 		$memory  = max( 0, wp_convert_hr_to_bytes( (string) ini_get( 'memory_limit' ) ) );
