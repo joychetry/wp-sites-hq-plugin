@@ -14,7 +14,8 @@ dialect() {
 }
 # Without MySQL's strict mode, which takes no table with WordPress' own default dates.
 sql() { mariadb_sql -N -B wp -e "$([[ $DB_CLIENT != mysql ]] || echo "SET sql_mode='';")$(dialect <<<"$1")"; }
-fixtures() { # the tables of backup-rows.sql, and a zone with summer time
+fixtures() { # the tables of backup-rows.sql, without those a suite before this one left, and a zone with summer time
+    { echo 'SET FOREIGN_KEY_CHECKS=0;'; mariadb_sql -N -B -r -e "SELECT CONCAT('DROP TABLE \`', REPLACE(TABLE_NAME, '\`', '\`\`'), '\`;') FROM information_schema.TABLES WHERE TABLE_SCHEMA='wp' AND TABLE_NAME LIKE 'wp\\_cmbk\\_%'"; } | mariadb_sql wp
     "$DB_BASE/bin/$([[ $DB_CLIENT == mysql ]] && echo mysql_tzinfo_to_sql || echo mariadb-tzinfo-to-sql)" /usr/share/zoneinfo/Europe/Berlin Europe/Berlin 2>/dev/null | mariadb_sql mysql
     dialect <"$HERE/backup-rows.sql" | mariadb_sql wp || { echo 'FAIL the fixtures did not load'; exit 1; }
 }
