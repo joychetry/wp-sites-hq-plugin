@@ -136,6 +136,10 @@ class WPSHQ_AI_Activity_Log {
 		if ( 0 !== strpos( $name, 'classic-monks/' ) && ! ( function_exists( 'wpshq_mcp_is_mcp_credential' ) && wpshq_mcp_is_mcp_credential() ) ) {
 			return false;
 		}
+		// cm_quiet: one of hundreds of calls that make up one backup, which has its own row. Anybody else's try is logged.
+		if ( $ability->get_meta_item( 'cm_quiet' ) && function_exists( 'wpshq_is_operator_request' ) && wpshq_is_operator_request() ) {
+			return false;
+		}
 		$annotations = class_exists( 'WPSHQ_MCP_Server' ) ? WPSHQ_MCP_Server::annotations( $ability ) : (array) $ability->get_meta_item( 'annotations', array() );
 		/**
 		 * Whether read-only abilities are logged too. Off by default to keep the log about changes.
@@ -218,6 +222,9 @@ class WPSHQ_AI_Activity_Log {
 	}
 
 	public static function on_after_execute( $name, $input, $result ) {
+		if ( ! self::current_id( $name ) ) {
+			return; // Not logged: don't turn megabytes into a summary nobody reads.
+		}
 		self::remember_after_state( $name, $input );
 		self::finish( $name, 'ok', self::summarize( $result ) );
 	}

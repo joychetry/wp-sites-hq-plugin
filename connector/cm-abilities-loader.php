@@ -17,6 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once __DIR__ . '/kept-versions.php';
 require_once __DIR__ . '/safe-updates.php';
+require_once __DIR__ . '/backup/abilities.php'; // WP Sites HQ only: reads the site's files and database for a backup
 
 function wpshq_load_ability_files() {
 	$abilities_dir = __DIR__ . '/abilities/';

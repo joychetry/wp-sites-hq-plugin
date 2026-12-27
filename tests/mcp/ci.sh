@@ -5,7 +5,7 @@
 # CM_WOO=1 installs WooCommerce, CM_ELEMENTOR=1 Elementor; CM_BRICKS_ZIP=<path to the Bricks theme zip> installs and activates
 # Bricks. Bricks is licensed: pass a local zip, never commit it. content.sh then also checks their post types.
 # CM_DB=mariadb runs the site on a throwaway MariaDB instead of SQLite (CM_MARIADB: its folder, see mariadb.sh; CM_DB_PORT);
-# PHP needs mysqli. CM_PHP_INI: more options for the site's PHP, e.g. "-d memory_limit=64M".
+# the default suites are then the backup ones. PHP needs mysqli. CM_PHP_INI: more options for the site's PHP, e.g. "-d memory_limit=64M".
 set -u
 PLUGIN_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 # deactivate.sh and uninstall.sh go last: they deactivate and uninstall the plugin.
@@ -13,7 +13,8 @@ PLUGIN_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 WP_VERSION=${CM_WP_VERSION:-7.1.3}
 SUITES=("$@")
 ((${#SUITES[@]})) || [[ $(printf '%s\n' 7.1 "$WP_VERSION" | sort -V | head -1) == 7.1 ]] || SUITES=(legacy)
-((${#SUITES[@]})) || SUITES=(annotations smoke protocol approvals trust site wrappers wrappers2 content m6 m7 m10 m8 media2 acf oauth oauth-objcache hq-status pending-approvals revoke oauth-grace operator login-link updates rollback rollback-attacks kept-versions snapshot admin-page loader folder-password deactivate uninstall)
+((${#SUITES[@]})) || [[ ${CM_DB:-} != mariadb ]] || SUITES=(backup-refused backup-files backup-rows backup-proof)
+((${#SUITES[@]})) || SUITES=(annotations smoke protocol approvals trust site wrappers wrappers2 content m6 m7 m10 m8 media2 acf oauth oauth-objcache hq-status pending-approvals revoke oauth-grace operator login-link updates rollback rollback-attacks kept-versions backup-refused snapshot admin-page loader folder-password deactivate uninstall)
 
 PORT=${CM_PORT:-8889}
 export CM_SITE_ROOT=${CM_SITE_ROOT:-$(mktemp -d)}

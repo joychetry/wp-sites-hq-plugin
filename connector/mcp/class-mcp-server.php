@@ -82,6 +82,19 @@ class WPSHQ_MCP_Server {
 	/** @var array Client capabilities declared in the current modern request's _meta. */
 	private static $client_caps = array();
 
+	/** @var string Ability that tools/call is running, '' otherwise. */
+	private static $called = '';
+
+	/**
+	 * The ability the MCP client asked for by name in the tools/call that is running. An ability that must not be
+	 * reached through another tool or a plugin's code during a trusted request compares it with its own name.
+	 *
+	 * @return string
+	 */
+	public static function called_tool() {
+		return self::$called;
+	}
+
 	public static function init() {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_route' ) );
 		add_filter( 'wp_pre_execute_ability', array( __CLASS__, 'enforce_scope' ), 20, 4 );
@@ -731,6 +744,11 @@ class WPSHQ_MCP_Server {
 
 		$connection = self::current_connection();
 		foreach ( self::exposed_abilities( self::current_scope(), self::current_toolsets(), self::current_namespaces(), $connection && null !== $connection['operator'] ) as $name => $ability ) {
+			// A tool that can't run for this user or on this site stays out of the list; calling it says why.
+			$list_if = $ability->get_meta_item( 'cm_list_if' );
+			if ( is_callable( $list_if ) && ! call_user_func( $list_if ) ) {
+				continue;
+			}
 
 			$annotations = self::annotations( $ability );
 			$hints       = array_filter(
@@ -834,6 +852,7 @@ class WPSHQ_MCP_Server {
 		// WP < 7.1 never fires wp_pre_execute_ability, where enforce_scope normally runs (and gets logged).
 		$output = WPSHQ_MCP_Approvals::supported() ? null : self::enforce_scope( null, $name, $input, $ability );
 		if ( ! is_wp_error( $output ) ) {
+			self::$called = $name;
 			try {
 				$output = $ability->execute( $input );
 			} catch ( Throwable $e ) {
@@ -841,6 +860,7 @@ class WPSHQ_MCP_Server {
 				error_log( sprintf( 'Classic Monks MCP: %s threw %s: %s in %s:%d', $name, get_class( $e ), $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 				$output = new WP_Error( 'cm_mcp_tool_exception', __( 'The tool failed with an internal error. Details are in the site\'s PHP error log.', 'wp-sites-hq' ) );
 			}
+			self::$called = '';
 		}
 
 		if ( is_wp_error( $output ) && 'cm_approval_required' === $output->get_error_code() && self::$modern && isset( self::$client_caps['elicitation']['url'] ) ) {
@@ -873,16 +893,18 @@ class WPSHQ_MCP_Server {
 			);
 		}
 
-		$result        = array(
-			'content' => array(
+		$output_schema = $ability->get_output_schema();
+		$structured    = is_array( $output ) && 'object' === ( $output_schema['type'] ?? '' );
+		// cm_structured_only: megabytes of data are not sent a second time as text.
+		$result = array(
+			'content' => $structured && $ability->get_meta_item( 'cm_structured_only' ) ? array() : array(
 				array(
 					'type' => 'text',
 					'text' => is_string( $output ) ? $output : (string) wp_json_encode( $output ),
 				),
 			),
 		);
-		$output_schema = $ability->get_output_schema();
-		if ( is_array( $output ) && 'object' === ( $output_schema['type'] ?? '' ) ) {
+		if ( $structured ) {
 			$result['structuredContent'] = self::cast_to_schema( $output, $output_schema );
 		}
 		return self::result( $id, $result );
