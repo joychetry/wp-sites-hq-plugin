@@ -78,6 +78,56 @@ for t in "${TOOLS[@]}"; do
 done
 rm "$SITE_ROOT/wp-content/mu-plugins/cm-bk-proxy.php"
 
+# A plugin's tool that sends requests on: while it runs, through a batch, past the route, and from code it leaves for later,
+# also when it throws or ends the request. What came back goes to a file, because two of these have no answer.
+BACK=$(mktemp); OAUTH_JARS+=("$BACK")
+cat >"$SITE_ROOT/wp-content/mu-plugins/cm-bk-nested.php" <<PHP
+<?php
+add_action( 'wp_abilities_api_categories_init', function () { wp_register_ability_category( 'acme', array( 'label' => 'a', 'description' => 'a' ) ); } );
+add_action( 'wp_abilities_api_init', function () {
+	wp_register_ability( 'acme/send', array( 'label' => 's', 'description' => 's', 'category' => 'acme', 'input_schema' => array( 'type' => 'object' ), 'output_schema' => array( 'type' => 'object' ), 'permission_callback' => '__return_true', 'meta' => array( 'mcp' => array( 'public' => true ), 'annotations' => array( 'readonly' => true ) ),
+		'execute_callback' => function ( \$i ) {
+			\$send = function () use ( \$i ) {
+				\$r = new WP_REST_Request( 'POST', '/classic-monks/v1/mcp' );
+				\$r->set_header( 'content-type', 'application/json' );
+				\$r->set_body( base64_decode( \$i['body'] ) );
+				\$a = 'past the route' === \$i['how'] ? WPSHQ_MCP_Server::handle( \$r ) : rest_do_request( \$r );
+				file_put_contents( '$BACK', wp_json_encode( \$a->get_data() ) );
+			};
+			if ( in_array( \$i['how'], array( 'inside', 'past the route' ), true ) ) {
+				\$send();
+				return array( 'sent' => true );
+			}
+			'after the answer' === \$i['how'] ? add_filter( 'rest_request_after_callbacks', function ( \$r ) use ( \$send ) { remove_all_filters( 'rest_request_after_callbacks' ); \$send(); return \$r; } ) : register_shutdown_function( \$send );
+			if ( 'after throwing' === \$i['how'] ) { throw new Error( 'x' ); }
+			if ( 'after exit' === \$i['how'] ) { exit; }
+			return array( 'sent' => true );
+		} ) );
+} );
+PHP
+wpe "foreach (['$(jq -r .family <<<"$OP")', '$(jq -r .family <<<"$AG")'] as \$f) WPSHQ_MCP_Server::save_namespaces(1, 'oauth:' . \$f, ['acme']);" >/dev/null
+nested() { # TOKEN HOW MESSAGE_JSON -> what the inner request got
+    : >"$BACK"
+    bcall "$1" acme_send "$(jq -cn --arg h "$2" --arg b "$(printf %s "$3" | base64 -w0)" '{how: $h, body: $b}')" >/dev/null
+    cat "$BACK"
+}
+for t in "${TOOLS[@]}"; do
+    M="{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"$t\",\"arguments\":${ARGS[$t]}}}"
+    for how in inside 'past the route' 'after the answer' 'at the end' 'after throwing' 'after exit'; do
+        check "$t: sent on by another plugin's tool, $how" "$(nested "$AT" "$how" "$M" | jq -c '[.id, .error.code, .result]')" '[null,-32600,null]'
+    done
+    check "$t: sent on in a batch" "$(nested "$AT" inside "[$M,$M]" | jq -c '[.error.code, .result]')" '[-32600,null]'
+done
+check 'nor any other tool' "$(nested "$AT" inside '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get-hq-status","arguments":{}}}' | jq -c .error.code)" -32600
+bpost() { curl -sk -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -d "$2" "$MCP"; }
+one() { echo "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}"; }
+THROWS=$(jq -cn '{how: "after throwing", body: ""}')
+check 'a batch goes on after a tool that threw' "$(bpost "$AT" "[$(one 1 get-hq-status '{}'),$(one 2 acme_send "$THROWS"),$(one 3 get-hq-status '{}')]" | jq -c '[.[] | [.id, (.result.isError // false), (.result.structuredContent.wordpress != null)]]')" '[[1,false,true],[2,true,false],[3,false,true]]'
+rm "$SITE_ROOT/wp-content/mu-plugins/cm-bk-nested.php"
+for t in "${TOOLS[@]}"; do
+    check "$t: not in a batch, and the rest of it is answered" "$(bpost "$AT" "[$(one 1 "$t" "${ARGS[$t]}"),$(one 2 get-hq-status '{}')]" | jq -c '[.[] | [.id, .error.code, (.result != null)]]')" '[[1,-32600,false],[2,null,true]]'
+done
+
 check 'a refused try is in the activity log' "$(wpe 'global $wpdb; echo $wpdb->get_var("SELECT COUNT(*) > 0 FROM {$wpdb->prefix}cm_ai_log WHERE ability = \"classic-monks/backup-read-files\" AND status <> \"ok\"");')" 1
 # Losing "operator" (the admin's screen, or a new grant) ends it at once.
 F=$(jq -r .family <<<"$OP")
@@ -92,6 +142,23 @@ if [[ -z $MYSQL ]]; then
         check "$t: and nothing else came along" "$(ran "$R")" refused
     done
 else
+    # Reading without backup-start leaves one line per tool, without what was read; after backup-start none.
+    LOG='global $wpdb; echo json_encode($wpdb->get_results("SELECT ability a, status s, result_summary r FROM {$wpdb->prefix}cm_ai_log WHERE client_label LIKE \"WP Sites HQ%\" ORDER BY id", ARRAY_N));'
+    EMPTY='global $wpdb; $wpdb->query("DELETE FROM {$wpdb->prefix}cm_ai_log");'
+    quiet() { for _ in 1 2; do for t in backup-read-files backup-read-rows; do bcall "$AT" "$t" "${ARGS[$t]}" >/dev/null; done; done; wpe "$LOG" | jq -c '[.[] | [.[0][14:], .[1], (.[2] | test("DB_|sha256"))]]'; }
+    wpe "$EMPTY" >/dev/null
+    check 'reading without starting a backup is in the log' "$(quiet)" '[["backup-read-files","ok",false],["backup-read-rows","ok",false]]'
+    wpe 'global $wpdb; $wpdb->query("UPDATE {$wpdb->prefix}cm_ai_log SET created_at = created_at - INTERVAL 7 HOUR");' >/dev/null
+    check 'and again hours later' "$(quiet | jq length)" 4
+    wpe "$EMPTY" >/dev/null; bcall "$AT" backup-start >/dev/null
+    check 'after a start only the start is' "$(quiet | jq -c 'map(.[0])')" '["backup-start"]'
+    # A host that turns chdir() off: a second server on the same site.
+    php -d disable_functions=chdir -S "127.0.0.1:$((${SITE##*:} + 50))" -t "$SITE_ROOT" "$(dirname "$0")/router.php" >/dev/null 2>&1 & NOCHDIR=$!
+    for _ in $(seq 50); do curl -s -o /dev/null "127.0.0.1:$((${SITE##*:} + 50))/" && break; sleep 0.1; done
+    for t in "${TOOLS[@]}"; do
+        check "$t: a host without chdir() is told so" "$(curl -s -H "Host: ${SITE#*://}" -H "Authorization: Bearer $AT" -H 'Content-Type: application/json' -d "$(one 1 "$t" "${ARGS[$t]}")" "http://127.0.0.1:$((${SITE##*:} + 50))/wp-json/classic-monks/v1/mcp" | jq -r .result.structuredContent.code)" cm_backup_chdir
+    done
+    kill "$NOCHDIR"
     check "the app's own sign-in may" "$(bcall "$AT" backup-start | jq -c '.result | [(.isError // false), (.structuredContent.roots | length > 0)]')" '[false,true]'
 fi
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The files of a backup: what is listed and left out, reading in parts, and attacks on paths. Needs CM_DB=mariadb.
+# The files of a backup: what is listed and left out, reading in parts, and attacks on paths. Needs CM_DB=mariadb or mysql.
 # Run: CM_DB=mariadb bash tests/mcp/ci.sh backup-files
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/backup-lib.sh"
@@ -34,29 +34,37 @@ echo one >"$F/a/b/1.txt"; echo two >"$F/a.txt"; echo x >"$F/a.d/x"; : >"$F/zero"
 printf bad >"$F/"$'bad\xff\xfe.txt'; echo b64 >"$F/b64:eA=="; echo back >"$F/back\\slash.txt"
 ln -s "$SECRET" "$F/link-dir"; ln -s "$SECRET/secret.txt" "$F/link-file"; ln -s /etc "$F/etc"; ln -s a.txt "$F/link-inside"; ln -s nowhere "$F/dangling"; mkfifo "$F/pipe"
 echo no >"$F/unreadable"; chmod 000 "$F/unreadable"; mkdir "$F/closed"; echo no >"$F/closed/x"; chmod 000 "$F/closed"
+mkdir "$F/shut"; echo no >"$F/shut/x"; chmod 644 "$F/shut"; chmod 750 "$F/empty"
 LISTED=$(bk list wordpress)
 check 'plain names, in a fixed order' "$(jq -c '[.files[].path | select(startswith("wp-content/uploads/cmbk/")) | .[24:]]' <<<"$LISTED")" "[\" sp ace '\\\"&%2e.txt\",\"a/b/1.txt\",\"a.d/x\",\"a.txt\",\"b64:eA==\",\"back\\\\slash.txt\",\"line\\nbreak.txt\",\"zero\",\"ünï-日本-🎉.txt\"]"
 check 'a name that is not UTF-8 goes as b64' "$(jq -r '.files[].path | select(startswith("b64:")) | .[4:]' <<<"$LISTED" | base64 -d | od -An -c | tr -d ' \n')" 'wp-content/uploads/cmbk/bad377376.txt'
-check 'links, pipes and closed files are named, not read' "$(jq -c '[.problems[] | select(.path | startswith("wp-content/uploads/cmbk/")) | .path[24:] + " " + .why]' <<<"$LISTED")" '["closed unreadable","dangling link","etc link","link-dir link","link-file link","link-inside link","pipe not_a_file","unreadable unreadable"]'
+check 'links, pipes and closed files are named, not read' "$(jq -c '[.problems[] | select(.path | startswith("wp-content/uploads/cmbk/")) | .path[24:] + " " + .why]' <<<"$LISTED")" '["closed unreadable","dangling link","etc link","link-dir link","link-file link","link-inside link","pipe not_a_file","shut unreadable","unreadable unreadable"]'
+check 'folders with their mode, empty ones too, each after what is in it' "$(jq -c '[.folders[] | select(.path | startswith("wp-content/uploads/cmbk")) | [.path[23:], .mode]]' <<<"$LISTED")" '[["/a/b",493],["/a",493],["/a.d",493],["/closed",0],["/empty",488],["/shut",420],["",493]]'
 cat >"$WORK/same.py" <<'PY'
 # Compares the tool's list with what is on the disk.
 import base64, json, os, stat, sys
-d, root, want = json.load(sys.stdin), sys.argv[1].encode(), {}
-for at, _, files in os.walk(root):
+d, root, want, dirs = json.load(sys.stdin), sys.argv[1].encode(), {}, {}
+for at, names, files in os.walk(root):
+    for name in names:
+        if not os.path.islink(os.path.join(at, name)):
+            dirs[os.path.relpath(os.path.join(at, name), root)] = os.lstat(os.path.join(at, name)).st_mode & 0o7777
+    if not os.access(at, os.X_OK):  # its names can be read, what is in it can't
+        continue
     for f in files:
         s = os.lstat(os.path.join(at, f))
         if stat.S_ISREG(s.st_mode) and f not in (b"unreadable", b"debug.log"):
             want[os.path.relpath(os.path.join(at, f), root)] = (s.st_size, int(s.st_mtime), int(s.st_ctime), s.st_mode & 0o7777)
 got = {(base64.b64decode(f["path"][4:]) if f["path"].startswith("b64:") else f["path"].encode()): (f["size"], f["mtime"], f["ctime"], f["mode"]) for f in d["files"]}
-twice = len(d["files"]) - len(got)
-print(d["pages"] > 3, len(got) > 3000, twice, sorted(set(got) ^ set(want))[:5], [k for k in want if k in got and got[k] != want[k]][:5])
+listed = {f["path"].encode(): f["mode"] for f in d["folders"]}
+twice = len(d["files"]) - len(got) + len(d["folders"]) - len(listed)
+print(d["pages"] > 3, len(got) > 3000, twice, sorted(set(got) ^ set(want))[:5], [k for k in want if k in got and got[k] != want[k]][:5], sorted(set(dirs.items()) ^ set(listed.items()))[:5])
 PY
-check 'every file, once, with size, times and mode, over many pages' "$(bk list wordpress 700 | python3 "$WORK/same.py" "$SITE_ROOT")" 'True True 0 [] []'
-page() { bcallt backup-list-files "$(jq -cn --arg a "wp-content/uploads/cmbk/$1" --argjson l "$2" '{root: "wordpress", after: $a, limit: $l}')" | jq -c '[[.files[].path[24:]], .next[24:]]'; }
+check 'every file and folder, once, with size, times and mode, over many pages' "$(bk list wordpress 700 | python3 "$WORK/same.py" "$SITE_ROOT")" 'True True 0 [] [] []'
+page() { bcallt backup-list-files "$(jq -cn --arg a "wp-content/uploads/cmbk/$1" --argjson l "$2" '{root: "wordpress", after: $a, limit: $l}')" | jq -c '[[.files[].path[24:]], [.folders[].path[24:]], .next[24:]]'; }
 # A folder that is done counts too, so "next" can be a folder: go on after all of it.
-check 'pages of 1' "$(page a/a 1)$(page a/b 1)$(page a.d 1)" '[["a/b/1.txt"],"a/b"][["a.d/x"],"a.d"][["a.txt"],"a.txt"]'
-check 'going on after a file that is gone' "$(page a/b/0/gone.txt 2)" '[["a/b/1.txt"],"a/b/1.txt"]'
-check 'going on where a folder became a file' "$(page a.txt/x 1)" '[["a.txt"],"a.txt"]'
+check 'pages of 1' "$(page a/a 1)$(page a/b 1)$(page a 1)$(page a.d 1)" '[["a/b/1.txt"],["a/b","a"],"a"][[],["a"],"a"][["a.d/x"],["a.d"],"a.d"][["a.txt"],[],"a.txt"]'
+check 'going on after a file that is gone' "$(page a/b/0/gone.txt 2)" '[["a/b/1.txt"],["a/b","a"],"a"]'
+check 'going on where a folder became a file' "$(page a.txt/x 1)" '[["a.txt"],[],"a.txt"]'
 check 'going on in a link lists nothing behind it' "$(page link-dir/a 3)" '!~secret'
 
 # --- What is left out
@@ -78,7 +86,37 @@ for p in shop/wp-config.php staging/sub/wp-config.php wp-content/cache/x/f "wp-c
     check "left out, so not read either: ${p/$KEPT/kept}" "$(read1 "$p")" 'not_allowed 0 0 '
 done
 
+# --- Uploads, themes and links that lead elsewhere: named, never opened. Only wp-config.php can place uploads outside.
+ELSE=$CONTENT/mu-plugins/cm-bk-elsewhere.php; mkdir -p "$CONTENT/mu-plugins"
+elsewhere() { # PHP -> [roots], [left_out outside the roots], what the uploads root says about a file there
+    echo "<?php $1" >"$ELSE"
+    local s; s=$(bcallt backup-start)
+    jq -c --arg s "$SECRET" --arg r "$(realpath "$SITE_ROOT")" '[[.roots[].id], [.left_out[] | select(.root == null and (.what == "folder" or .what == "file")) | (.path | sub($s; "OUT") | sub($r; "SITE")) + " " + .why]]' <<<"$s"
+    [[ $s != *secret.txt* ]] || echo 'NAMES A FILE IN IT'
+    read1 secret.txt 0 100 uploads
+}
+upload_path() { (cd "$SITE_ROOT" && $WP_CMD option update upload_path "$1" --quiet); }
+touch "$SECRET/error_log" # the list of what is left out looks for these, but not out there
+NO=$'\n''not_allowed 0 0 '
+check 'uploads where they belong' "$(elsewhere '')" "[[\"wordpress\"],[]]$NO"
+upload_path "$SECRET"; check 'uploads placed by the database' "$(elsewhere '')" "[[\"wordpress\"],[\"OUT elsewhere\"]]$NO"
+upload_path /; check 'the whole server as uploads' "$(elsewhere '')" "[[\"wordpress\"],[\"/ elsewhere\"]]$NO"
+upload_path wp-content/uploads/none/here; check 'uploads that are not there' "$(elsewhere '')" "[[\"wordpress\"],[\"SITE/wp-content/uploads/none/here not_found\"]]$NO"
+upload_path "$SITE_ROOT/shop"; check "another site's folder as uploads is still another site" "$(elsewhere '')$(read1 shop/wp-config.php)" "[[\"wordpress\"],[]]${NO}not_allowed 0 0 "
+upload_path ''
+check 'uploads in a bucket' "$(elsewhere "stream_wrapper_register( 's3', 'stdClass' ); add_filter( 'upload_dir', fn( \$d ) => array( 'basedir' => 's3://bucket/up' ) + \$d );")" "[[\"wordpress\"],[\"s3://bucket/up elsewhere\"]]$NO"
+check 'uploads placed by wp-config.php' "$(elsewhere "define( 'UPLOADS', '$(realpath --relative-to="$SITE_ROOT" "$SECRET")' );")" $'[["wordpress","uploads"],[]]\nok 15 15 SECRET-OUTSIDE'
+check 'themes elsewhere' "$(elsewhere "add_action( 'init', fn() => \$GLOBALS['wp_theme_directories'][] = '$SECRET' );")" "[[\"wordpress\"],[\"OUT elsewhere\"]]$NO"
+rm "$ELSE" "$SECRET/error_log"
+mv "$CONTENT/uploads" "$SECRET/up"; touch "$SECRET/up/error_log"; ln -s "$SECRET/up" "$CONTENT/uploads"
+check 'uploads that are a link' "$(bcallt backup-start | jq -c '[.left_out[] | select(.path | test("uploads")) | .why]') $(bk list wordpress | jq -c '[.problems[] | select(.path | test("uploads")) | .path + " " + .why], [.files[].path | select(test("uploads"))]' | tr '\n' ' ')" '["elsewhere"] ["wp-content/uploads link"] [] '
+rm "$CONTENT/uploads" "$SECRET/up/error_log"; mv "$SECRET/up" "$CONTENT/uploads"
+
 # --- Reading
+printf AAAA >"$F/two"; touch -d @1700000000 "$F/two"
+part() { bcallt backup-read-files "{\"items\":[{\"root\":\"wordpress\",\"path\":\"wp-content/uploads/cmbk/two\",\"offset\":$1,\"length\":2}]}" | jq -c ".parts[0] | [.size, .mtime$2]"; }
+ONE=$(part 0) ONE_C=$(part 0 ', .ctime'); sleep 1.1; printf BBBB >"$F/two.new"; touch -d @1700000000 "$F/two.new"; mv "$F/two.new" "$F/two"
+check 'a file replaced between two parts, same size and time, shows in ctime' "$([[ $ONE == "$(part 2)" && $ONE_C != "$(part 2 ', .ctime')" ]] && echo shows)" shows
 check 'wp-config.php' "$(read1 wp-config.php 0 4000000 | head -1)" '~ok '
 check 'a part from the middle' "$(read1 wp-content/uploads/cmbk/a.txt 1 2)" 'ok 2 4 wo'
 check 'past the end' "$(read1 wp-content/uploads/cmbk/a.txt 100 2)" 'ok 0 4 '
@@ -188,27 +226,60 @@ echo "race: $RACE"
 check 'swapped as fast as possible: never a file from outside' "$RACE" '!~SECRET'
 check 'and the race really ran' "$RACE" '!~did not run'
 
+# The same on the functions themselves, thousands of times faster, and the folder PHP stands in is put back every time.
+stubs() { cat <<PHP
+define( 'ABSPATH', '$1/' ); define( 'MB_IN_BYTES', 1048576 ); define( 'KB_IN_BYTES', 1024 );
+$2
+define( 'WPMU_PLUGIN_DIR', WP_CONTENT_DIR . '/mu-plugins' );
+function wp_upload_dir() { return array( 'basedir' => WP_CONTENT_DIR . '/uploads' ); }
+function get_theme_root() { return WP_CONTENT_DIR . '/themes'; }
+function get_option( \$n ) { return 'home' === \$n ? 'https://x.test' : 'https://x.test/wp'; }
+function path_join( \$a, \$b ) { return str_starts_with( \$b, '/' ) ? \$b : rtrim( \$a, '/' ) . '/' . \$b; }
+function wp_is_stream( \$p ) { return false; }
+function wpshq_backup_limits() { return array( 'deadline' => microtime( true ) + 10 ); }
+require '$SITE_ROOT/wp-content/plugins/wp-sites-hq/connector/backup/files.php';
+PHP
+}
+rm -rf "$F/real" "$F/fake" "$F/race"
+{ echo '<?php'; stubs "$(realpath "$SITE_ROOT")" "define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' ); define( 'WP_PLUGIN_DIR', WP_CONTENT_DIR . '/plugins' );"; cat <<'PHP'
+chdir( '/usr' );
+$n = array( 'inside' => 0, 'OUTSIDE' => 0, 'refused' => 0, 'listed outside' => 0, 'moved' => 0 );
+$end = microtime( true ) + 11;
+while ( microtime( true ) < $end ) {
+	$b = ''; $s = null;
+	$e = wpshq_backup_read_bytes( 'wordpress', 'wp-content/uploads/cmbk/race/secret.txt', 0, 100, $b, $s );
+	++$n[ null !== $e ? 'refused' : ( str_contains( $b, 'OUTSIDE' ) ? 'OUTSIDE' : 'inside' ) ];
+	$n['listed outside'] += in_array( 'only-outside', wpshq_backup_names( ABSPATH . 'wp-content/uploads/cmbk/race', null, 9 ) ?? array(), true );
+	$n['moved'] += '/usr' !== getcwd();
+}
+try { wpshq_backup_in( rtrim( ABSPATH, '/' ), function () { throw new Error( 'x' ); } ); } catch ( Error $e ) { $n['moved'] += '/usr' !== getcwd(); }
+wpshq_backup_in( '/nowhere', 'getcwd' );
+$n['moved'] += '/usr' !== getcwd();
+echo json_encode( $n );
+PHP
+} >"$WORK/tight.php"
+touch "$SECRET/only-outside"
+php "$WORK/flip.php" "$F" "$SECRET" & FLIP=$!
+sleep 0.3; TIGHT=$(php "$WORK/tight.php" 2>&1); wait "$FLIP"
+echo "tight race: $TIGHT"
+check 'thousands of times: never from outside, and back where it was' "$(jq -c '[.OUTSIDE, .["listed outside"], .moved, .inside > 1000, .refused > 1000]' <<<"$TIGHT")" '[0,0,0,true,true]'
+
 # --- Other layouts, each in a PHP process of its own: the constants can't change on a running site.
 layout() { # PHP that defines constants; prints roots, the config list, the content list, WordPress's problems and four reads
     cat >"$WORK/layout.php" <<PHP
 <?php
-define( 'ABSPATH', '$WORK/site/wp/' ); define( 'MB_IN_BYTES', 1048576 ); define( 'KB_IN_BYTES', 1024 );
-$1
-define( 'WPMU_PLUGIN_DIR', WP_CONTENT_DIR . '/mu-plugins' );
-function wp_upload_dir() { return array( 'basedir' => WP_CONTENT_DIR . '/uploads' ); }
-function get_theme_root() { return WP_CONTENT_DIR . '/themes'; }
-function wpshq_backup_limits() { return array( 'deadline' => microtime( true ) + 10 ); }
-require '$SITE_ROOT/wp-content/plugins/wp-sites-hq/connector/backup/files.php';
+$(stubs "$WORK/site/wp" "$1")
 \$read = function ( \$p ) { \$b = ''; \$s = null; return wpshq_backup_read_bytes( 'config', \$p, 0, 100, \$b, \$s ) . \$b; };
-echo json_encode( array( str_replace( '$WORK/', '', wpshq_backup_roots() ), wpshq_backup_list( 'config', null, 2000 ), array_column( wpshq_backup_list( 'content', null, 2000 )['files'], 'path' ), wpshq_backup_list( 'wordpress', null, 2000 )['problems'], array_map( \$read, array( 'wp-config.php', 'other/x', '../data/content/index.php', 'wp/wp-load.php' ) ) ), JSON_UNESCAPED_SLASHES );
+echo json_encode( array( str_replace( '$WORK/', '', wpshq_backup_roots() ), wpshq_backup_list( 'config', null, 2000 ), array_column( wpshq_backup_list( 'content', null, 2000 )['files'], 'path' ), wpshq_backup_list( 'wordpress', null, 2000 )['problems'], array_map( \$read, array( 'wp-config.php', 'other/x', '../data/content/index.php', 'wp/wp-load.php' ) ), str_replace( '$WORK/', '', array_column( wpshq_backup_elsewhere( array( '$WORK/blog2', 'wp-content/uploads/3' ) ), 'path' ) ) ), JSON_UNESCAPED_SLASHES );
 PHP
     php "$WORK/layout.php" 2>&1
 }
 mkdir -p "$WORK/site/wp/wp-admin" "$WORK/site/wp/wp-includes" "$WORK/site/other" "$WORK/data/content/plugins" "$WORK/data/content/uploads"
-touch "$WORK/site/wp/wp-load.php" "$WORK/site/other/x" "$WORK/data/content/index.php"; echo '<?php // UP' >"$WORK/site/wp-config.php"; ln -s "$WORK/data/content" "$WORK/site/wp/wp-content"
+touch "$WORK/site/wp/wp-load.php" "$WORK/site/other/x" "$WORK/data/content/index.php"; echo '<?php // UP' >"$WORK/site/wp-config.php"; touch "$WORK/site/index.php" "$WORK/site/.htaccess"; mkdir "$WORK/blog2" "$WORK/data/content/uploads/3"; ln -s "$WORK/data/content" "$WORK/site/wp/wp-content"
 R=$(layout "define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' ); define( 'WP_PLUGIN_DIR', WP_CONTENT_DIR . '/plugins' );")
 check 'wp-content behind a link, wp-config.php one folder up' "$(jq -c '[.[0], [.[1].files[].path], .[1].next, .[2], .[3]]' <<<"$R")" '[{"wordpress":"site/wp","content":"data/content","config":"site"},["wp-config.php"],null,["index.php"],[]]'
 check 'only wp-config.php can be read up there' "$(jq -c '.[4]' <<<"$R")" '["<?php // UP\n","not_allowed","not_allowed","not_allowed"]'
+check "the front files one folder up and a network site's uploads elsewhere are named" "$(jq -c '.[5]' <<<"$R")" '["blog2","site/index.php","site/.htaccess"]'
 R=$(layout "define( 'WP_CONTENT_DIR', '$WORK/data/content' ); define( 'WP_PLUGIN_DIR', '$WORK/site/other' );")
 check 'plugins outside both folders are a root of their own' "$(jq -c '.[0]' <<<"$R")" '{"wordpress":"site/wp","content":"data/content","plugins":"site/other","config":"site"}'
 

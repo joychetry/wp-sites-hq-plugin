@@ -10,12 +10,11 @@ U=$CONTENT/uploads/cmbk
 (cd "$SITE_ROOT" && $WP_CMD config set DISABLE_WP_CRON true --raw --quiet) # cron writes in any request, not only in these
 
 # --- A site with something in it
-"$DB_BASE/bin/mariadb-tzinfo-to-sql" /usr/share/zoneinfo/Europe/Berlin Europe/Berlin 2>/dev/null | mariadb_sql mysql
-mariadb_sql wp <"$HERE/backup-rows.sql" || { echo 'FAIL the fixtures did not load'; exit 1; }
+fixtures
 wpe 'foreach (range(1, 40) as $i) { $p = wp_insert_post(["post_title" => "Proof 🎉 $i", "post_content" => str_repeat("日本 \"q\" \\\\ é\n", 400), "post_status" => "publish"]); add_post_meta($p, "_cm_bk", ["a" => "ü", "n" => $i]); wp_insert_comment(["comment_post_ID" => $p, "comment_content" => "c’est $i"]); }' >/dev/null
 mkdir -p "$U/deep/er" "$CONTENT/cache"
 head -c 9500000 /dev/urandom >"$U/big.bin"; head -c 12000000 /dev/zero >"$U/zeros.bin"; : >"$U/empty"
-printf x >"$U/"$'bad\xff.txt'; printf x >"$U/deep/er/ünï \"'&.txt"; printf x >"$CONTENT/cache/left-out"; ln -s big.bin "$U/link"
+printf x >"$U/"$'bad\xff.txt'; printf x >"$U/deep/er/ünï \"'&.txt"; mkdir -m 710 "$U/deep/nothing"; printf x >"$CONTENT/cache/left-out"; ln -s big.bin "$U/link"
 chmod 600 "$U/empty"; touch -d '2001-02-03 04:05:06' "$U/empty"
 # What each backup request needed, written outside the site.
 mkdir -p "$CONTENT/mu-plugins"
@@ -43,11 +42,13 @@ check 'no table had an error' "$(jq -c .errors <<<"$ROWS")" '{}'
 
 # --- The files
 cat >"$WORK/tree.py" <<'PY'
-# Every difference between two folders: names, bytes, mode, time. Links are not backed up.
+# Every difference between two folders: names, bytes, mode, time; folders by name and mode. Links are not backed up.
 import hashlib, os, stat, sys
 def tree(root):
     out = {}
     for at, _, files in os.walk(root.encode()):
+        if not any(p in at + b"/" for p in (b"/wp-content/cache/", b"/wp-content/upgrade/", b"/wpshq-kept-")) and at != root.encode():
+            out[os.path.relpath(at, root.encode()) + b"/"] = os.lstat(at).st_mode & 0o7777
         for f in files:
             p = os.path.join(at, f); s = os.lstat(p)
             if stat.S_ISREG(s.st_mode):
@@ -58,7 +59,7 @@ a, b = tree(sys.argv[1]), tree(sys.argv[2])
 print(len(b) > 3000, sorted(set(a) - set(b)), sorted(set(b) - set(a)), [k for k in a if k in b and a[k] != b[k]])
 PY
 LEFT=$(cd "$SITE_ROOT" && find . -name debug.log -o -path './wp-content/upgrade/*' -type f -o -path './wp-content/wpshq-kept-*' -type f | sed "s#^\./#b'#; s#\$#'#" | cat - <(echo "b'wp-content/cache/left-out'") | sort | paste -sd, | sed 's/,/, /g')
-check 'every file, byte for byte, with its mode and time' "$(python3 "$WORK/tree.py" "$SITE_ROOT" "$WORK/copy/wordpress")" "True [$LEFT] [] []"
+check 'every file, byte for byte, with its mode and time, and every folder' "$(python3 "$WORK/tree.py" "$SITE_ROOT" "$WORK/copy/wordpress")" "True [$LEFT] [] []"
 
 # --- The database
 check 'the SQL loads without a word' "$(load wp_copy "$WORK/db.sql")" ''
@@ -82,7 +83,7 @@ echo "home page: $(wc -c <"$WORK/home.html") bytes, of the copy: $(wc -c <"$WORK
 check 'the home page of the copy comes from the copied database' "$(cat "$WORK/home-copy.err")" '~wp_copy'
 check 'and shows the newest post' "$(cat "$WORK/home-copy.html")" '~Proof 🎉 40'
 check 'and is the same page' "$(diff "$WORK/home.html" "$WORK/home-copy.html" | head -c 600)" ''
-sums() { php -d memory_limit=1G -d display_errors=stderr "$(command -v wp)" --path="$1" core verify-checksums 2>&1; }
+sums() { php -d memory_limit=1G -d display_errors=stderr "$(command -v wp)" --path="$1" core verify-checksums 2>&1 | sort; } # it names files as the disk happens to list them
 check "WordPress's own checksums say the same of both" "$(sums "$WORK/copy/wordpress")" "$(sums "$SITE_ROOT")"
 
 rm -rf "$U" "$CONTENT/mu-plugins/cm-bk-peak.php" "$CONTENT/cache/left-out"

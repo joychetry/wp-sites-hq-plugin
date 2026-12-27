@@ -4,7 +4,8 @@
 # Run: bash tests/mcp/ci.sh [suite ...]   (default: every suite below; env: CM_WP_VERSION, CM_PORT, CM_SITE_ROOT, CM_WOO, CM_ELEMENTOR)
 # CM_WOO=1 installs WooCommerce, CM_ELEMENTOR=1 Elementor; CM_BRICKS_ZIP=<path to the Bricks theme zip> installs and activates
 # Bricks. Bricks is licensed: pass a local zip, never commit it. content.sh then also checks their post types.
-# CM_DB=mariadb runs the site on a throwaway MariaDB instead of SQLite (CM_MARIADB: its folder, see mariadb.sh; CM_DB_PORT);
+# CM_DB=mariadb runs the site on a throwaway MariaDB instead of SQLite (CM_MARIADB: its folder, see mariadb.sh; CM_DB_PORT),
+# CM_DB=mysql on MySQL 8.4 (CM_MYSQL);
 # the default suites are then the backup ones. PHP needs mysqli. CM_PHP_INI: more options for the site's PHP, e.g. "-d memory_limit=64M".
 set -u
 PLUGIN_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -13,7 +14,7 @@ PLUGIN_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 WP_VERSION=${CM_WP_VERSION:-7.1.3}
 SUITES=("$@")
 ((${#SUITES[@]})) || [[ $(printf '%s\n' 7.1 "$WP_VERSION" | sort -V | head -1) == 7.1 ]] || SUITES=(legacy)
-((${#SUITES[@]})) || [[ ${CM_DB:-} != mariadb ]] || SUITES=(backup-refused backup-files backup-rows backup-proof)
+((${#SUITES[@]})) || [[ -z ${CM_DB:-} ]] || SUITES=(backup-refused backup-files backup-rows backup-proof)
 ((${#SUITES[@]})) || SUITES=(annotations smoke protocol approvals trust site wrappers wrappers2 content m6 m7 m10 m8 media2 acf oauth oauth-objcache hq-status pending-approvals revoke oauth-grace operator login-link updates rollback rollback-attacks kept-versions backup-refused snapshot admin-page loader folder-password deactivate uninstall)
 
 PORT=${CM_PORT:-8889}
@@ -33,9 +34,10 @@ trap stop EXIT
 trap 'exit 130' INT TERM
 
 set -e
-w core download --version="$WP_VERSION" --quiet
+# The zip: unpacking the .tar.gz, PHP cuts the last letters off some long file names.
+w core download "https://downloads.wordpress.org/release/wordpress-$WP_VERSION.zip" --quiet
 DB_HOST=localhost
-if [[ ${CM_DB:-} == mariadb ]]; then
+if [[ -n ${CM_DB:-} ]]; then
     DB_DIR=$(mktemp -d)
     # Through the environment, so the PHP processes WP-CLI starts itself have it too.
     if ! php -m | grep -qix mysqli; then
@@ -45,7 +47,7 @@ if [[ ${CM_DB:-} == mariadb ]]; then
     fi
     mariadb_start "$DB_DIR"
     DB_HOST=127.0.0.1:$DB_PORT
-    export DB_BASE DB_SOCK DB_PORT
+    export DB_BASE DB_CLIENT DB_SOCK DB_PORT
     mariadb_sql -e "CREATE DATABASE wp CHARACTER SET utf8mb4; CREATE USER wp@'127.0.0.1' IDENTIFIED BY 'wp'; GRANT ALL ON *.* TO wp@'127.0.0.1'"
 else
     curl -sSfL -o "$ROOT/sqlite.zip" https://downloads.wordpress.org/plugin/sqlite-database-integration.zip
@@ -100,7 +102,8 @@ set +e
 
 curl -s -o /dev/null "$CM_SITE/" && { echo "port $PORT is already in use (set CM_PORT)"; exit 1; }
 # shellcheck disable=SC2086
-PHP_CLI_SERVER_WORKERS=4 php ${CM_PHP_INI:-} -S "127.0.0.1:$PORT" -t "$ROOT" "$PLUGIN_DIR/tests/mcp/router.php" >"$SERVER_LOG" 2>&1 &
+# The suites rewrite small plugin files and expect the next request to run the new one.
+PHP_CLI_SERVER_WORKERS=4 php -d opcache.revalidate_freq=0 ${CM_PHP_INI:-} -S "127.0.0.1:$PORT" -t "$ROOT" "$PLUGIN_DIR/tests/mcp/router.php" >"$SERVER_LOG" 2>&1 &
 SERVER=$!
 for _ in $(seq 50); do curl -s -o /dev/null "$CM_SITE/" && break; sleep 0.2; done
 

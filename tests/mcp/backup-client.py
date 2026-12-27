@@ -2,7 +2,7 @@
 """Reads a site through the four backup tools alone, as the WP Sites HQ app will. Used by the backup-*.sh suites.
 
   backup-client.py call TOOL JSON         one call, prints the structured answer (or the error)
-  backup-client.py list ROOT [LIMIT]      every page of a root, prints {"files": [...], "problems": [...], "pages": n}
+  backup-client.py list ROOT [LIMIT]      every page of a root, prints {"files": [...], "folders": [...], "problems": [...], "pages": n}
   backup-client.py files DIR              rebuilds every root in DIR/<root id>
   backup-client.py rows FILE [BYTES] [PREFIX]   writes the database as one SQL file; BYTES per request; only tables PREFIX*
 
@@ -59,22 +59,28 @@ def unpack(part):
 
 
 def listing(root, limit=2000):
-    after, files, problems, pages = None, [], [], 0
+    after, files, folders, problems, pages = None, [], [], [], 0
     while True:
         page = call("backup-list-files", {"root": root, "after": after, "limit": limit})
         files += page["files"]
+        folders += page["folders"]
         problems += page["problems"]
+        assert abs(page["time"] - time.time()) < 60, "the server's time"
         pages += 1
         if page["next"] is None:
-            return {"files": files, "problems": problems, "pages": pages}
+            return {"files": files, "folders": folders, "problems": problems, "pages": pages}
         assert page["next"] != after, "the list does not get on"
         after = page["next"]
 
 
 def rebuild_files(target):
-    todo, size, count = [], CHUNK, 0  # todo: [root, file, bytes already here], next one last
+    todo, folders, size, count = [], [], CHUNK, 0  # todo: [root, file, bytes already here], next one last
     for root in call("backup-start", {"note": "rebuild test"})["roots"]:
-        todo += [[root["id"], f, 0] for f in listing(root["id"])["files"]]
+        page = listing(root["id"])
+        todo += [[root["id"], f, 0] for f in page["files"]]
+        folders += [(os.path.join(target.encode(), root["id"].encode(), name_bytes(f["path"])), f["mode"]) for f in page["folders"]]
+    for path, _ in folders:
+        os.makedirs(path, exist_ok=True)
     todo.reverse()
     while todo:
         batch, room = [], size
@@ -95,7 +101,7 @@ def rebuild_files(target):
             root, f, offset = entry
             assert part["error"] is None, (f["path"], part["error"])
             assert (part["root"], part["path"], part["offset"]) == (root, f["path"], offset)
-            assert (part["size"], part["mtime"]) == (f["size"], f["mtime"]), "changed meanwhile: " + f["path"]
+            assert (part["size"], part["mtime"], part["ctime"]) == (f["size"], f["mtime"], f["ctime"]), "changed meanwhile: " + f["path"]
             data = unpack(part)
             assert len(data) == part["length"] <= length
             to = os.path.join(target.encode(), root.encode(), name_bytes(f["path"]))
@@ -109,15 +115,18 @@ def rebuild_files(target):
             os.utime(to, (f["mtime"], f["mtime"]))
             assert todo.pop() is entry
             count += 1
-    return {"files": count, "size": size}
+    for path, mode in folders:
+        os.chmod(path, mode)
+    return {"files": count, "folders": len(folders), "size": size}
 
 
 def rebuild_rows(target, size=CHUNK, prefix=""):
     start = call("backup-start", {"note": "rebuild test"})
     todo = [{"name": t["name"], "after": None} for t in start["tables"] if t["name"].startswith(prefix)]
-    rows, pages, errors = {}, 0, {}
+    rows, pages, errors, shapes, again = {}, 0, {}, {}, 0
     with open(target, "wb") as out:
-        out.write(start["database"]["session"].encode() + b"\n")
+        for statement in start["database"]["session"]:
+            out.write(statement.encode() + b";\n")
         while todo:
             try:
                 parts = call("backup-read-rows", {"tables": todo[:500], "bytes": size})["parts"]
@@ -126,10 +135,20 @@ def rebuild_rows(target, size=CHUNK, prefix=""):
                 continue
             pages += 1
             assert parts
+            if pages == 1 and os.environ.get("BK_BETWEEN"):  # what happens on the site between two pages
+                assert os.system(os.environ["BK_BETWEEN"]) == 0
             for part in parts:
                 want = todo.pop(0)
                 assert part["table"] == want["name"]
                 data = unpack(part)
+                shapes.setdefault(want["name"], part["structure_hash"])
+                if part["structure_hash"] != shapes[want["name"]] and part["structure_hash"]:
+                    # Its structure changed since its first page: what is here of it is of no use.
+                    out.write(b"DROP TABLE `" + want["name"].replace("`", "``").encode() + b"`;\n")
+                    todo.insert(0, {"name": want["name"], "after": None})
+                    del shapes[want["name"]], rows[want["name"]]
+                    again += 1
+                    break
                 assert data.count(b"\n") == data.count(b";\n"), "a line break inside a row"
                 if part["structure"] is not None:
                     out.write(part["structure"].encode() + b";\n")
@@ -141,7 +160,7 @@ def rebuild_rows(target, size=CHUNK, prefix=""):
                     assert part is parts[-1], "an unfinished table that is not the last"
                     assert part["next"] != want["after"], "the rows do not get on"
                     todo.insert(0, {"name": want["name"], "after": part["next"]})
-    return {"rows": rows, "pages": pages, "errors": errors, "left_out": start["left_out"], "size": size}
+    return {"rows": rows, "pages": pages, "again": again, "errors": errors, "left_out": start["left_out"], "size": size}
 
 
 def main():

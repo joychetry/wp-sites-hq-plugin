@@ -38,6 +38,15 @@ CREATE TABLE wp_cmbk_key_three (a varchar(5) CHARACTER SET latin1 NOT NULL, b fl
 CREATE TABLE wp_cmbk_key_enum (k enum('z','y','x','a') NOT NULL, n int NOT NULL, PRIMARY KEY (k, n)) SELECT ELT(seq % 4 + 1, 'z', 'y', 'x', 'a') k, seq n FROM seq_1_to_300;
 CREATE TABLE wp_cmbk_key_prefix (k text NOT NULL, v int, PRIMARY KEY (k(12))) DEFAULT CHARSET=utf8mb4 SELECT CONCAT(LPAD(seq * 7919 % 1000, 4, '0'), ' ', REPEAT('é', 20)) k, seq v FROM seq_1_to_300;
 CREATE TABLE wp_cmbk_key_u16 (k varchar(20) CHARACTER SET utf16 NOT NULL PRIMARY KEY, v int) SELECT CONCAT(CHAR(65 + seq % 26), '🎉', seq) k, seq v FROM seq_1_to_300;
+-- Unique keys that hold only part of a value: rows that differ after the first kilobyte, or after the indexed part.
+CREATE TABLE wp_cmbk_key_long (k varchar(2000) NOT NULL, v int, UNIQUE KEY k (k)) DEFAULT CHARSET=utf8mb4 SELECT CONCAT(REPEAT('a', 1100), LPAD(seq * 7919 % 300, 6, '0')) k, seq v FROM seq_1_to_300; -- MariaDB only
+CREATE TABLE wp_cmbk_key_part (k varchar(3000) NOT NULL, v int, UNIQUE KEY k (k(768))) DEFAULT CHARSET=utf8mb4 SELECT CONCAT(REPEAT('a', 740), LPAD(seq * 7919 % 300, 6, '0'), REPEAT('b', 600)) k, seq v FROM seq_1_to_300;
+CREATE TABLE wp_cmbk_key_down (a varchar(700) NOT NULL, b int NOT NULL, PRIMARY KEY (a, b DESC)) DEFAULT CHARSET=utf8mb4 SELECT REPEAT('é', 600 + seq % 2) a, seq b FROM seq_1_to_300;
+CREATE TABLE wp_cmbk_key_hash (k varchar(20) NOT NULL, v int, UNIQUE KEY k (k) USING HASH) ENGINE=MEMORY SELECT CONCAT('k', seq) k, seq v FROM seq_1_to_300;
+-- Days no calendar has, as some plugins store them.
+SET sql_mode = 'ALLOW_INVALID_DATES';
+CREATE TABLE wp_cmbk_key_noday (k date NOT NULL PRIMARY KEY, dt datetime DEFAULT '2023-02-29 01:02:03', v int); INSERT INTO wp_cmbk_key_noday VALUES ('2024-01-01', '2024-02-31 10:00:00', 1), ('2024-02-31', NULL, 2), ('2024-03-01', '2023-04-31 23:59:59', 3), ('2024-04-31', '0000-00-00', 4);
+SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO,NO_UNSIGNED_SUBTRACTION';
 -- NULL in part of a unique key: the same pair can be there twice.
 CREATE TABLE wp_cmbk_key_null (a int NOT NULL, b int NULL, v int, UNIQUE KEY ab (a, b)) SELECT seq % 10 a, IF(seq % 3, seq, NULL) b, seq v FROM seq_1_to_300;
 -- The first unique key can hold NULL, the second can't.
