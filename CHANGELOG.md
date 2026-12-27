@@ -12,9 +12,14 @@ connector library in `connector/` has its own version, named in each entry.
 - Only the WP Sites HQ app can do this, signed in by an administrator (on a
   network: a network administrator, from the main site). AI apps, other
   connections and Application Passwords are refused and don't see these tools.
-  Each backup is one line in the activity log.
+  Each backup is one line in the activity log, and so is reading without
+  starting one first.
 - Caches, logs, other plugins' backups, a second WordPress in a subfolder and
-  the sign-ins of connected apps are left out, and the backup says so.
+  the sign-ins of connected apps are left out. Whatever is left out is named
+  with the reason: also uploads kept outside WordPress, tables that aren't this
+  site's, stored procedures, and folders that can't be opened.
+- A tool can no longer call another tool through the connection. An app calls
+  each one itself.
 - Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
   backed up this way, and are told so.
 - Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in
