@@ -172,9 +172,15 @@ They hand out `wp-config.php` and every row, so read this before changing them.
   `row_too_large`, `line_break_in_name`, `timeout`. They never stop the rest of
   the answer. A table named twice in one request is refused (`cm_backup_twice`).
 - **Needs** `$wpdb->dbh` to be `mysqli` on MySQL or MariaDB.
+- **`people`** in `backup-start`: `last`, the highest user id, and `admins`, the
+  administrators with `id` and `login`. The app keeps it with the backup, to
+  name who gets that role back in a restore.
 - **`since`** (Unix time, optional) makes `backup-start` also answer `gained`:
-  how many posts, comments, orders and users came or changed since then. A
-  restore of a backup from that moment loses them.
+  how many posts, media files, comments, orders and users came or changed since
+  then, and the administrators among those users. A restore of a backup from
+  that moment loses them. With `last_user`, the backup's `people.last`, users
+  are counted by number, whatever their date says. It also answers `ties`, as
+  `look` does below.
 
 ## Restoring
 
@@ -188,16 +194,29 @@ The copy in the plugin has no secret and answers 404.
 
 - **The door.** `POST` with the secret in `X-WPSHQ-Restore`, JSON both ways.
   Everything else gets an empty 404: another method, a wrong secret, plain http
-  (but for local addresses). After 20 wrong secrets, and after its end time, the
-  file deletes itself. `restore-begin` with the same `work` makes a new one that
+  (but for local addresses). After 20 wrong secrets the file deletes itself. After
+  its end time too, but only when nothing was switched yet, or when the app said
+  that the site is well (`good`). Half switched, half undone or not found well,
+  it stays. `restore-begin` with the same `work` makes a new one that
   goes on where the last one was. One request at a time: a second one is
   answered `busy`.
 - **`do`** is one of these, and each can be asked again after a lost answer:
   `look` (can it be done here), `compare` (which files are already the same,
   or with `id` what of them was already sent),
   `put` (pieces of files and of the plan), `rows` (tables), `switch`, `settle`
-  (ends the maintenance page), `undo`, `keep`, `discard`, `state`. What a time
-  limit cut short answers `done: false`: ask again.
+  (ends the maintenance page), `undo`, `keep`, `discard`, `state`, `good`,
+  `stays`. What a time limit cut short answers `done: false`: ask again. With
+  `wait` in it, ask again after that many seconds.
+- **`good`** (`is`: true or false), after the switch: whether the app found the
+  site well. Without it nothing ends a switched restore by itself, and what was
+  there before stays.
+- **`stays`** (`items`: `[{"r", "p"}]`) answers for each path whether an undo
+  would leave it as it is now, because the restore has nothing to do with it.
+- **What a restore of the database would break** is in `ties` of `look`:
+  `tables`, those outside the plan with a foreign key into a table that is
+  replaced, and `triggers` on one (`name`, `table`). `switch` refuses with
+  `tied` while there is one. Files alone can be restored. Both are only seen if
+  the site's database user may see them.
 - **Until `switch` nothing of the site changes.** Files wait in the working
   folder as `<line of the plan>.part`, tables as `wpshqn_<8 hex>_<n>`.
 - **The plan.** `tables`: `[{"name": "wp_posts"}, {"name": "wp_new", "gone":
@@ -216,9 +235,28 @@ The copy in the plugin has no secret and answers 404.
   `rename()`: what is there to `.old` (tables: `wpshqo_`), what comes in to its
   place. Nothing is deleted or copied. `journal` holds the phase and one byte
   per line, so after a stop `switch` goes on and `undo` goes back, from any
-  moment and as often as you like. `undo` is the same steps backwards.
+  moment and as often as you like. `undo` is the same steps backwards. It is
+  refused with `updating` while an update runs, but going on with half a switch
+  or half an undo is not.
+- **Files that rule PHP and the server change last**, and first on the way back:
+  `.user.ini`, `php.ini`, `.htaccess`, `web.config`, and what an
+  `auto_prepend_file` or `auto_append_file` in them names. A named file is
+  replaced in one step, so it is never missing. PHP remembers a `.user.ini` for
+  some minutes (`user_ini.cache_ttl`), so a file that only the old ones name
+  stays in its place until `keep`, and one that only the new ones name stays
+  after an `undo` until `discard`. Both then answer `wait` until PHP has
+  forgotten it. If the backup's own rules name a file that is neither in the
+  backup nor on the site, `switch` refuses with `names_missing`.
+- **What waits can't run.** Files wait under names no server runs as PHP: a
+  `.part`, or the old name with its dots replaced, also inside folders that were
+  moved out as a whole.
 - **Phases** in `state`: `0` nothing switched, `F` on the way, `S` switched, `R`
   on the way back, `U` back, `K` and `X` cleaning up after `keep` and `discard`.
+- **Sign-ins.** A restore of the database signs everybody out, and an undo does
+  too: `session_tokens` never come in. An Application Password comes in only if
+  the live site has the same one at the switch (user, uuid and hash). An undo
+  brings back those the restore took away, but none that was revoked between
+  the switch and the undo. Login passwords are those of the backup.
 - **Connections of apps** come from the site as it is, not from the backup: one
   that was ended since stays ended, one that is in use goes on with the rights it
   has now. If the restore gives its user back a role with more rights, the
@@ -229,14 +267,22 @@ The copy in the plugin has no secret and answers 404.
   gives new ones.
 - **The first request after a switch** clears the object cache
   (`wpshq-restore-done.php`).
+- **While a restore is open** WordPress's own automatic updates wait, and tools
+  that change something are refused to everybody but the app
+  (`cm_restore_open`). Reading works.
 - **A restore nobody ends:** the daily event `wpshq_restore_prune` removes one
-  that was never switched and keeps one that was. Half switched, only the door
-  goes. Uninstalling the plugin does the same at once.
+  that was never switched and keeps one that was switched and found well.
+  Anything else stays as it is, with its door, until a person decides. It takes
+  the same lock as the door. Uninstalling the plugin ends every restore at once.
+- **The name of the working folder** is all that keeps visitors out of it on
+  servers that don't read `.htaccess`. No answer, page, header, log or
+  maintenance page of the site shows it, and a wrong name looks like any
+  missing page.
 - **Errors:** `{"error", "at", "number"}`; `at` is the file or table. `busy`,
   `gone`, `unknown`, `bad_request`, `broken_piece`, `bad_position`,
   `missing_part`, `not_allowed`, `not_writable`, `disk_full`, `other_disk`,
   `other_config` (a `wp-config.php` of another database), `updating`,
-  `switched`, `not_switched`, `ended`, `in_use`, `cant_rename`, `no_database`,
+  `tied`, `names_missing`, `switched`, `not_switched`, `ended`, `in_use`, `cant_rename`, `no_database`,
   `database`, `unknown_session`, `unknown_collation`, `unknown_charset`,
   `unknown_engine`, `row_format`, `row_count`, `row_too_large`, `internal`.
 - **Not on a network** of sites (`cm_restore_network`).

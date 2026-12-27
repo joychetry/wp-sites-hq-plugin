@@ -21,9 +21,20 @@ connector library in `connector/` has its own version, named in each entry.
   beside the running site first. Then visitors see a maintenance page for a
   moment while files and tables are switched, and for 24 hours the restore can be
   undone. A restore that is cut off at any moment can be finished or put back.
+- A restore is only kept by itself when the app found the site well after it.
+  Otherwise it stays open until a person decides, and what was there before stays
+  on the site and takes room.
 - A restore opens the site through one file with a random name that only answers
-  the app, over https, for at most a day. It closes itself after 20 wrong tries
-  and deletes itself when the restore ends. AI apps can't start or see one.
+  the app, over https. It closes itself after 20 wrong tries and deletes itself
+  when the restore ends. AI apps can't start or see one, and can't change the
+  site until it is kept or undone. Automatic updates wait for that long too.
+- After a restore of the database, and after undoing one, everybody signs in
+  again, with the passwords of the backup. Application Passwords that were
+  revoked since the backup stay revoked.
+- Files that PHP and the web server read on every request, such as `.user.ini`
+  and `.htaccess`, change last in a restore, and what they name is never missing.
+- If another program's tables point into the site's, or its tables have
+  triggers, only the files can be restored. The app names them first.
 - After a restore, apps you disconnected since the backup stay disconnected, and
   the ones you use stay connected without gaining rights.
 - Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
