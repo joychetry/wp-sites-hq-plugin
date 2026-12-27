@@ -101,4 +101,4 @@ rules for a pull request. `CHANGELOG.md` lists each release.
 
 ## Licence
 
-GPL-2.0-or-later. See `LICENSE`. Copyright (C) 2026 Good Monks.
+GPL-2.0-or-later. See `LICENSE`. Copyright (C) 2026 GoodMonks Solutions.
