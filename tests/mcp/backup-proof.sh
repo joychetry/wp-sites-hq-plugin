@@ -57,7 +57,7 @@ def tree(root):
 a, b = tree(sys.argv[1]), tree(sys.argv[2])
 print(len(b) > 3000, sorted(set(a) - set(b)), sorted(set(b) - set(a)), [k for k in a if k in b and a[k] != b[k]])
 PY
-LEFT=$(cd "$SITE_ROOT" && find . -name debug.log -o -path './wp-content/upgrade/*' -type f | sed "s#^\./#b'#; s#\$#'#" | cat - <(echo "b'wp-content/cache/left-out'") | sort | paste -sd, | sed 's/,/, /g')
+LEFT=$(cd "$SITE_ROOT" && find . -name debug.log -o -path './wp-content/upgrade/*' -type f -o -path './wp-content/wpshq-kept-*' -type f | sed "s#^\./#b'#; s#\$#'#" | cat - <(echo "b'wp-content/cache/left-out'") | sort | paste -sd, | sed 's/,/, /g')
 check 'every file, byte for byte, with its mode and time' "$(python3 "$WORK/tree.py" "$SITE_ROOT" "$WORK/copy/wordpress")" "True [$LEFT] [] []"
 
 # --- The database

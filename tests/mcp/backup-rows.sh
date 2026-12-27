@@ -49,8 +49,9 @@ echo "<?php ini_set( 'memory_limit', '64M' );" >"$CFG"
 R=$(bk rows "$WORK/wide.sql" 4194304 wp_cmbk_big)
 check '64 MB: a row of 6 MB comes, one of 12 MB is said to be too large' "$(jq -c '[.rows.wp_cmbk_big, .errors, .halved]' <<<"$R")" '[2,{"wp_cmbk_big":"row_too_large"},0]'
 check 'and the next table still comes' "$(rows '{"tables":[{"name":"wp_cmbk_big","after":"k:32"},{"name":"wp_cmbk_parent"}]}' | jq -c '[.parts[] | [.error, .rows, .next]]')" '[["row_too_large",0,"k:32"],[null,1,null]]'
+echo "<?php ini_set( 'memory_limit', '128M' );" >"$CFG"
+check '128 MB: all of it comes' "$(bk rows "$WORK/wide.sql" 4194304 wp_cmbk_big | jq -c '[.rows, .errors]')" '[{"wp_cmbk_big":4},{}]'
 rm "$CFG"
-check 'with 128 MB or more all of it comes' "$(bk rows "$WORK/wide.sql" 4194304 wp_cmbk_big | jq -c '[.rows, .errors]')" '[{"wp_cmbk_big":4},{}]'
 sql 'DROP TABLE wp_cmbk_big'
 
 # --- One moment per answer
