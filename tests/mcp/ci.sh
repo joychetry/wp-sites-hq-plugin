@@ -4,6 +4,8 @@
 # Run: bash tests/mcp/ci.sh [suite ...]   (default: every suite below; env: CM_WP_VERSION, CM_PORT, CM_SITE_ROOT, CM_WOO, CM_ELEMENTOR)
 # CM_WOO=1 installs WooCommerce, CM_ELEMENTOR=1 Elementor; CM_BRICKS_ZIP=<path to the Bricks theme zip> installs and activates
 # Bricks. Bricks is licensed: pass a local zip, never commit it. content.sh then also checks their post types.
+# CM_DB=mariadb runs the site on a throwaway MariaDB instead of SQLite (CM_MARIADB: its folder, see mariadb.sh; CM_DB_PORT);
+# PHP needs mysqli. CM_PHP_INI: more options for the site's PHP, e.g. "-d memory_limit=64M".
 set -u
 PLUGIN_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 # deactivate.sh and uninstall.sh go last: they deactivate and uninstall the plugin.
@@ -19,16 +21,39 @@ export CM_SITE=http://127.0.0.1:$PORT
 # Through php so the ini applies: the core tarball needs >128M to unpack, and notices must stay off stdout (suites parse it).
 export CM_WP="php -d memory_limit=1G -d display_errors=stderr $(command -v wp)"
 ROOT=$CM_SITE_ROOT
+SERVER_LOG=${ROOT%/}.server.log # not in the site: a backup would find it changed at every request
 w() { $CM_WP --path="$ROOT" "$@"; }
+
+SERVER=
+# shellcheck source=/dev/null
+. "$PLUGIN_DIR/tests/mcp/mariadb.sh"
+stop() { [[ -z $SERVER ]] || { pkill -P "$SERVER" || true; kill "$SERVER" 2>/dev/null || true; }; mariadb_stop; rm -f "$SERVER_LOG"; [[ -z ${DB_DIR:-} ]] || rm -rf "$DB_DIR"; } # workers are children of $SERVER
+trap stop EXIT
+trap 'exit 130' INT TERM
 
 set -e
 w core download --version="$WP_VERSION" --quiet
-curl -sSfL -o "$ROOT/sqlite.zip" https://downloads.wordpress.org/plugin/sqlite-database-integration.zip
-unzip -q "$ROOT/sqlite.zip" -d "$ROOT/wp-content/plugins" && rm "$ROOT/sqlite.zip"
-SQ="$ROOT/wp-content/plugins/sqlite-database-integration"
-sed -e "s#{SQLITE_IMPLEMENTATION_FOLDER_PATH}#$SQ#" -e 's#{SQLITE_PLUGIN}#sqlite-database-integration/load.php#' "$SQ/db.copy" >"$ROOT/wp-content/db.php"
+DB_HOST=localhost
+if [[ ${CM_DB:-} == mariadb ]]; then
+    DB_DIR=$(mktemp -d)
+    # Through the environment, so the PHP processes WP-CLI starts itself have it too.
+    if ! php -m | grep -qix mysqli; then
+        mkdir "$DB_DIR/ini"
+        echo 'extension=mysqli' >"$DB_DIR/ini/mysqli.ini"
+        export PHP_INI_SCAN_DIR=":$DB_DIR/ini"
+    fi
+    mariadb_start "$DB_DIR"
+    DB_HOST=127.0.0.1:$DB_PORT
+    export DB_BASE DB_SOCK DB_PORT
+    mariadb_sql -e "CREATE DATABASE wp CHARACTER SET utf8mb4; CREATE USER wp@'127.0.0.1' IDENTIFIED BY 'wp'; GRANT ALL ON *.* TO wp@'127.0.0.1'"
+else
+    curl -sSfL -o "$ROOT/sqlite.zip" https://downloads.wordpress.org/plugin/sqlite-database-integration.zip
+    unzip -q "$ROOT/sqlite.zip" -d "$ROOT/wp-content/plugins" && rm "$ROOT/sqlite.zip"
+    SQ="$ROOT/wp-content/plugins/sqlite-database-integration"
+    sed -e "s#{SQLITE_IMPLEMENTATION_FOLDER_PATH}#$SQ#" -e 's#{SQLITE_PLUGIN}#sqlite-database-integration/load.php#' "$SQ/db.copy" >"$ROOT/wp-content/db.php"
+fi
 # OAuth tokens need HTTPS or a local environment; notices must not leak into JSON responses.
-w config create --dbname=wp --dbuser=wp --dbpass=wp --skip-check --quiet --extra-php <<'PHP'
+w config create --dbname=wp --dbuser=wp --dbpass=wp --dbhost="$DB_HOST" --skip-check --quiet --extra-php <<'PHP'
 define( 'WP_ENVIRONMENT_TYPE', 'local' );
 define( 'WP_DEBUG', true );
 define( 'WP_DEBUG_LOG', true );
@@ -50,7 +75,10 @@ else
     # Requires at least 7.1 blocks activation; legacy.sh covers a site that was active before, on older WordPress.
     w option update active_plugins '["wp-sites-hq/wp-sites-hq.php"]' --format=json --quiet
 fi
-[[ -z ${CM_WOO:-} ]] || w plugin install woocommerce --activate --quiet
+if [[ -n ${CM_WOO:-} ]]; then
+    w plugin install woocommerce --activate --quiet
+    w transient delete _wc_activation_redirect --quiet # else the first wp-admin visit, a suite's sign-in, lands on its setup
+fi
 if [[ -n ${CM_ELEMENTOR:-} ]]; then
     # Elementor's CLI logger prints its own deprecations at shutdown, which breaks the output suites parse;
     # WordPress's shutdown hook runs before Elementor's shutdown function, so clear the error there.
@@ -68,9 +96,9 @@ fi
 set +e
 
 curl -s -o /dev/null "$CM_SITE/" && { echo "port $PORT is already in use (set CM_PORT)"; exit 1; }
-PHP_CLI_SERVER_WORKERS=4 php -S "127.0.0.1:$PORT" -t "$ROOT" "$PLUGIN_DIR/tests/mcp/router.php" >"$ROOT/server.log" 2>&1 &
+# shellcheck disable=SC2086
+PHP_CLI_SERVER_WORKERS=4 php ${CM_PHP_INI:-} -S "127.0.0.1:$PORT" -t "$ROOT" "$PLUGIN_DIR/tests/mcp/router.php" >"$SERVER_LOG" 2>&1 &
 SERVER=$!
-trap 'pkill -P $SERVER; kill $SERVER 2>/dev/null' EXIT # workers are children of $SERVER
 for _ in $(seq 50); do curl -s -o /dev/null "$CM_SITE/" && break; sleep 0.2; done
 
 FAILED=()
