@@ -85,6 +85,12 @@ class WPSHQ_MCP_Server {
 	/** @var string Ability that tools/call is running, '' otherwise. */
 	private static $called = '';
 
+	/** @var bool Whether this HTTP request's own message has been taken on. */
+	private static $answered = false;
+
+	/** @var bool Whether the message being answered is part of a batch. */
+	private static $in_batch = false;
+
 	/**
 	 * The ability the MCP client asked for by name in the tools/call that is running. An ability that must not be
 	 * reached through another tool or a plugin's code during a trusted request compares it with its own name.
@@ -448,7 +454,19 @@ class WPSHQ_MCP_Server {
 		return true;
 	}
 
+	/**
+	 * Answers the message of this HTTP request, once. Code that runs inside a tool, or that a tool leaves behind for later
+	 * in the request, can't send another one with the connection's rights: neither while the tool runs nor after it.
+	 */
 	public static function handle( WP_REST_Request $request ) {
+		if ( self::$answered ) {
+			return self::error( null, -32600, 'One tool cannot call another. Call it in a request of its own.' );
+		}
+		self::$answered = true;
+		return self::answer( $request );
+	}
+
+	private static function answer( WP_REST_Request $request ) {
 		$message = json_decode( $request->get_body(), true );
 
 		if ( ! is_array( $message ) ) {
@@ -456,19 +474,18 @@ class WPSHQ_MCP_Server {
 		}
 
 		// JSON-RPC batch: 2025-03-26 requires accepting one (later versions dropped batching). One level only.
-		static $in_batch = false;
-		if ( $message && wp_is_numeric_array( $message ) && ! $in_batch ) {
-			$in_batch = true;
-			$replies  = array();
+		if ( $message && wp_is_numeric_array( $message ) && ! self::$in_batch ) {
+			self::$in_batch = true;
+			$replies        = array();
 			foreach ( $message as $item ) {
 				$sub = clone $request;
 				$sub->set_body( (string) wp_json_encode( $item ) );
-				$reply = self::handle( $sub )->get_data();
+				$reply = self::answer( $sub )->get_data();
 				if ( null !== $reply ) {
 					$replies[] = $reply;
 				}
 			}
-			$in_batch = false;
+			self::$in_batch = false;
 			return $replies ? new WP_REST_Response( $replies ) : new WP_REST_Response( null, 202 );
 		}
 
@@ -843,6 +860,10 @@ class WPSHQ_MCP_Server {
 		$hidden     = $ability && $ability->get_meta_item( 'cm_operator_only' ) && ! ( $connection && null !== $connection['operator'] );
 		if ( ! $ability || $hidden || ( ! $external && ( ! self::tool_enabled( $name ) || ! self::in_toolsets( $ability, self::current_toolsets() ) ) ) || self::lacks_approval_gate( $ability ) ) {
 			return self::error( $id, -32602, sprintf( 'Unknown tool: %s', (string) ( $params['name'] ?? '' ) ) );
+		}
+
+		if ( self::$in_batch && $ability->get_meta_item( 'cm_structured_only' ) ) {
+			return self::error( $id, -32600, 'This tool\'s answers are too big for a batch. Call it in a request of its own.' );
 		}
 
 		$arguments = isset( $params['arguments'] ) && is_array( $params['arguments'] ) ? $params['arguments'] : array();
