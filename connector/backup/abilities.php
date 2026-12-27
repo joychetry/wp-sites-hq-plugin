@@ -19,6 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once __DIR__ . '/files.php';
 require_once __DIR__ . '/rows.php';
+require_once __DIR__ . '/begin.php';
 
 // Bytes before compression one answer holds at most, and the smallest size a full server still gets.
 const WPSHQ_BACKUP_CHUNK     = 4194304;
@@ -123,7 +124,7 @@ function wpshq_backup_pack( $bytes ) {
 }
 
 /**
- * Registers one tool with what all four share.
+ * Registers one tool with what all of them share.
  *
  * @param string $tool        Tool name; its execute function is wpshq_execute_<name>.
  * @param string $label       Label.
@@ -132,8 +133,9 @@ function wpshq_backup_pack( $bytes ) {
  * @param array  $required    Required ones.
  * @param array  $output      Output properties.
  * @param string $quiet       The tool whose row in the activity log stands for the app's calls of this one; '' for none.
+ * @param bool   $destructive Marked as a tool that can destroy something.
  */
-function wpshq_backup_register( $tool, $label, $description, $input, $required, $output, $quiet ) {
+function wpshq_backup_register( $tool, $label, $description, $input, $required, $output, $quiet, $destructive = false ) {
 	$schema = array(
 		'type'                 => 'object',
 		'properties'           => $input,
@@ -167,8 +169,8 @@ function wpshq_backup_register( $tool, $label, $description, $input, $required, 
 				'annotations'        => array(
 					// It only reads, but an app may run a read-only tool without asking anybody.
 					'readonly'    => false,
-					'destructive' => false,
-					'idempotent'  => true,
+					'destructive' => $destructive,
+					'idempotent'  => ! $destructive,
 				),
 			),
 		)

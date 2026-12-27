@@ -13,48 +13,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-// How a session has to be set up to load the rows and structures as they were read, one statement each.
-const WPSHQ_BACKUP_SESSION = array(
-	'SET NAMES utf8mb4',
-	"SET SESSION sql_mode='NO_AUTO_VALUE_ON_ZERO,ALLOW_INVALID_DATES', time_zone='+00:00', foreign_key_checks=0, unique_checks=0",
-);
+require_once __DIR__ . '/restore.php';
+
 // Rows looked at per query at most, with a key and without, and bytes per INSERT: a loading server must accept the
 // statement (max_allowed_packet).
 const WPSHQ_BACKUP_ROWS      = 5000;
 const WPSHQ_BACKUP_COUNTED   = 50000;
 const WPSHQ_BACKUP_STATEMENT = 262144;
-
-/**
- * Runs a query on the site's own connection.
- *
- * @param mysqli $db   Connection.
- * @param string $sql  Query.
- * @param int    $mode MYSQLI_STORE_RESULT or MYSQLI_USE_RESULT.
- * @return mysqli_result|true
- * @throws RuntimeException With the server's error number.
- */
-function wpshq_backup_query( $db, $sql, $mode = MYSQLI_STORE_RESULT ) {
-	try {
-		$result = $db->query( $sql, $mode );
-	} catch ( mysqli_sql_exception $e ) { // Another plugin may have turned exceptions on.
-		$result = false;
-	}
-	if ( false === $result ) {
-		throw new RuntimeException( 'query failed', (int) $db->errno );
-	}
-	return $result;
-}
-
-/**
- * All rows of a query, column names in lower case (MySQL 8 and MariaDB differ in information_schema).
- *
- * @param mysqli $db  Connection.
- * @param string $sql Query.
- * @return array[]
- */
-function wpshq_backup_all( $db, $sql ) {
-	return array_map( 'array_change_key_case', wpshq_backup_query( $db, $sql )->fetch_all( MYSQLI_ASSOC ) );
-}
 
 /**
  * Runs $read inside one read-only snapshot, in a session that shows the stored bytes: UTC for TIMESTAMP, no conversion
@@ -104,36 +69,6 @@ function wpshq_backup_reading( $read ) {
 }
 
 /**
- * A quoted name.
- *
- * @param string $name Table, column or index.
- * @return string
- */
-function wpshq_backup_name( $name ) {
-	return '`' . str_replace( '`', '``', $name ) . '`';
-}
-
-/**
- * A quoted string of valid UTF-8, on one line.
- *
- * @param string $text Text.
- * @return string
- */
-function wpshq_backup_quote( $text ) {
-	return "'" . strtr(
-		$text,
-		array(
-			'\\'   => '\\\\',
-			"'"    => "\\'",
-			"\0"   => '\\0',
-			"\n"   => '\\n',
-			"\r"   => '\\r',
-			"\x1a" => '\\Z',
-		)
-	) . "'";
-}
-
-/**
  * What the database has for this site, and what it has that is left out.
  *
  * @param mysqli $db Connection.
@@ -150,6 +85,9 @@ function wpshq_backup_site_tables( $db ) {
 	$found = array();
 	$rest  = array();
 	foreach ( wpshq_backup_all( $db, 'SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS, DATA_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()' ) as $row ) {
+		if ( wpshq_restore_is_own_table( $row['table_name'] ) ) {
+			continue; // Old and new tables of a restore: gone in a day.
+		}
 		if ( str_starts_with( $plain( $row['table_name'] ), $plain( $prefix ) ) ) {
 			$found[ $plain( $row['table_name'] ) ] = $row;
 		} else {
@@ -339,16 +277,6 @@ function wpshq_backup_database( $db ) {
 		'left_out' => $found['left_out'],
 		'uploads'  => $uploads,
 	);
-}
-
-/**
- * The connections of apps to this site: credentials that would come back to life with a restore, so without their rows.
- *
- * @param string $table Table.
- * @return bool
- */
-function wpshq_backup_is_sign_ins( $table ) {
-	return str_ends_with( strtolower( $table ), 'cm_mcp_oauth_tokens' );
 }
 
 /**

@@ -48,6 +48,11 @@ final class WPSHQ_Connector {
 		}
 		// Kept copies are cleaned up even while the connector is off.
 		add_action( 'wpshq_kept_prune', array( __CLASS__, 'prune_kept_versions' ) );
+		add_action( 'wpshq_restore_prune', array( __CLASS__, 'prune_restores' ) );
+		if ( file_exists( WP_CONTENT_DIR . '/wpshq-restore-done.php' ) ) {
+			self::load_restore();
+			wpshq_restore_first_request();
+		}
 		$enabled = self::enabled();
 		/**
 		 * Whether the abilities and the activity log load while the endpoint is off, for a host's own
@@ -71,6 +76,23 @@ final class WPSHQ_Connector {
 	public static function prune_kept_versions() {
 		require_once __DIR__ . '/kept-versions.php';
 		wpshq_kept_prune();
+	}
+
+	/**
+	 * Daily cleanup after a restore nobody ended.
+	 */
+	public static function prune_restores() {
+		self::load_restore();
+		wpshq_restore_prune();
+	}
+
+	/**
+	 * The restore functions, which the connector otherwise only loads with its tools.
+	 */
+	private static function load_restore() {
+		require_once __DIR__ . '/backup/files.php';
+		require_once __DIR__ . '/backup/rows.php';
+		require_once __DIR__ . '/backup/begin.php';
 	}
 
 	/**
