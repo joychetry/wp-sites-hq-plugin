@@ -72,7 +72,8 @@ check 'stale: snapshot counts match'        "$(sc "$S" '.updates.counts | [.plug
 G=$(wpe 'wp_set_current_user(1); echo wp_json_encode(wp_get_ability("classic-monks/get-plugins")->execute(array()));')
 check 'stale: get-plugins flags the newer one' "$(jq -c '[.plugins[] | select(.update_available) | .file]' <<<"$G")" '["akismet/akismet.php"]'
 check 'stale: get-plugins counts match'     "$(jq -c '[.updates_count, .filtered_updates_count]' <<<"$G")" '[1,1]'
-check 'stale: stale offer shows installed version' "$(jq -c '[.plugins[] | select(.update_available | not) | .available_version == .current_version] | all' <<<"$G")" true
+# Not this plugin itself: until its new version is published, the latest release is older than what is installed.
+check 'stale: stale offer shows installed version' "$(jq -c '[.plugins[] | select((.update_available | not) and .file != "wp-sites-hq/wp-sites-hq.php") | .available_version == .current_version] | all' <<<"$G")" true
 T=$(wpe 'wp_set_current_user(1); echo wp_json_encode(wp_get_ability("classic-monks/list-themes")->execute());')
 check 'stale: list-themes update versions'  "$(jq -c '[.themes[] | select(.update_version != "") | [.stylesheet, .update_version]]' <<<"$T")" "[[\"$STYLE\",\"99.0\"]]"
 # update-plugin / update-theme called directly must refuse them: no reinstall, no downgrade.

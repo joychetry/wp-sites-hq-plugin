@@ -150,9 +150,16 @@ class WPSHQ_MCP_Approvals {
 	 * ------------------------------------------------------------------ */
 
 	public static function gate( $pre, $name, $input, $ability ) {
+		$by_plugin_tool = WPSHQ_MCP_Server::run_by_plugin_tool( $name, $input );
 		// Any namespace: an MCP credential only reaches other plugins' abilities through the allowlist (R-9).
-		if ( is_wp_error( $pre ) || ! self::needs_approval( $ability ) || ! wpshq_mcp_is_mcp_credential() ) {
+		if ( is_wp_error( $pre ) || ! self::needs_approval( $ability ) || ( ! $by_plugin_tool && ! wpshq_mcp_is_mcp_credential() ) ) {
 			return $pre;
+		}
+		if ( ! wpshq_mcp_is_mcp_credential() ) {
+			// The tool switched to another user, whom nobody can ask on this connection.
+			$message = __( 'A tool of another plugin cannot make this change as another user.', 'wp-sites-hq' );
+			WPSHQ_AI_Activity_Log::mark( $name, 'denied', $message );
+			return new WP_Error( 'cm_mcp_scope_denied', $message, array( 'status' => 403 ) );
 		}
 
 		// Bad input or a missing capability fails on its own; don't ask a person to approve it first.
@@ -167,7 +174,8 @@ class WPSHQ_MCP_Approvals {
 		$uuid       = $connection['id'];
 		$always     = self::always_asks( $ability, $input );
 
-		if ( $connection['trusted'] && ( ! $always || $connection['operator'] ) ) {
+		// The app's own sign-in skips approval for what the app asks for itself, not for what another plugin's tool runs.
+		if ( $connection['trusted'] && ( ! $always || $connection['operator'] ) && ( ! $by_plugin_tool || null === $connection['operator'] ) ) {
 			WPSHQ_AI_Activity_Log::tag( $name, null === $connection['operator'] ? '[trusted]' : '[operator]' );
 			return $pre;
 		}

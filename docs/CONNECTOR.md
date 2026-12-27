@@ -100,6 +100,87 @@ old files after an update that worked.
   a timeout. Only a PHP process killed from outside leaves it on, until
   WordPress ignores it after 10 minutes.
 
+## Backup tools
+
+New in 1.2.0, in `connector/backup/`. `backup-start`, `backup-list-files`,
+`backup-read-files` and `backup-read-rows` read a site for the WP Sites HQ app.
+They hand out `wp-config.php` and every row, so read this before changing them.
+
+- **Who.** Only `wpshq_backup_allowed( $tool )`: the app's own sign-in, calling
+  this very tool by name (`WPSHQ_MCP_Server::called_tool()`, so not through
+  another ability or a plugin's code), as a user with `manage_options`, or
+  `manage_network` on a network. The permission callback and the execute
+  function both ask it. On a network's other sites they answer with the address
+  of the main site. They are not in core's REST API.
+- **One message per request.** The MCP endpoint answers the message of an HTTP
+  request once. Code that runs inside a tool, or that a tool leaves for later in
+  the same request, gets `-32600` when it sends another one. A batch is one
+  message; the backup tools are refused in it (`-32600`), the rest of it runs.
+- **`readonly` stays false,** although they only read: an app may run a tool
+  marked read-only without asking anybody.
+- **Nothing is written.** No archive, temporary file, transient or option.
+  `backup-start` is one row in the activity log. The other three leave none if
+  the same connection called `backup-start` in the last 6 hours, else one row
+  per tool, without what was read.
+- **Limits.** `limits.chunk` is the most bytes (before compression) one answer
+  holds: 4 MB, or an eighth of the free memory, at least 64 KB. A request stops
+  taking on work after half of `max_execution_time`, at most 20 seconds. What
+  did not fit is missing from the answer or shorter than asked: ask again. The
+  database gets the same limit for each query, where it has one
+  (`max_statement_time` in MariaDB, `max_execution_time` in MySQL).
+- **Roots.** The WordPress folder, and `wp-content`, the two plugin folders and
+  uploads if `wp-config.php` puts them elsewhere (`WP_CONTENT_DIR`,
+  `WP_PLUGIN_DIR`, `WPMU_PLUGIN_DIR`, `UPLOADS`). A folder that only the database or a filter names
+  is never read: it is in `left_out` as `elsewhere`, or as `not_found`.
+- **Files.** Paths are relative to a root. PHP changes into the file's folder,
+  checks that it is there, and opens the bare name; once open, the file has to
+  be the one at that path. So a folder swapped for a link meanwhile can't lead
+  out. This needs `chdir()` and `getcwd()`: where a host turns them off, all
+  four tools answer `cm_backup_chdir`. In a PHP built for threads they don't
+  change the real folder, and only the check of the path remains.
+- **Lists.** `files` with size, `mtime`, `ctime` and mode; `folders` with mode,
+  each after what is in it, empty ones too; `time`, the server's clock. `next`
+  can name a folder. A file whose `ctime` differs between two parts was changed
+  in between: read it again from the start. Names that are not UTF-8 travel as
+  `b64:<base64>`. Links, and folders that can't be entered, are named in
+  `problems`. `wpshq_backup_left_out()` is the one place that decides what is
+  left out, for the list and for reading.
+- **Tables.** Those with the site's prefix. A users table with another prefix
+  (`CUSTOM_USER_TABLE`) is included if it is in the same database and no other
+  site has roles in it. Everything else in the database is in `left_out` with a
+  reason: other tables, views, triggers, sequences, procedures, functions,
+  events, and the rows with the connected apps' sign-ins.
+- **Rows.** To be loaded in a session set up by the statements in
+  `database.session`, in their order. One answer is one read-only snapshot; two
+  answers are two moments. `snapshot: false` marks tables whose engine has none
+  (all but InnoDB): rows can change while they are read.
+- **How statements are separated.** `structure` is one statement, without a
+  semicolon. `data` is one `INSERT` per line: each ends with `;` and a line feed,
+  and no other line feed is in it, because those in values are written `\n`. So
+  split `data` at line feeds, and never at semicolons. A table with a line break
+  in its name or a column's is refused as `line_break_in_name`.
+- **Pages.** `paged: "key"`: by a primary or unique BTREE key of whole columns,
+  ascending and without NULL. `paged: "count"`: no such key, so the rows are
+  counted through (`o:<n>`), at most 50,000 a page. That gets slower with size,
+  and rows that are deleted or move meanwhile can be missed or come twice.
+  `done` is only true once a query after the last row found nothing.
+- **When a table changes shape.** Every page has `structure_hash`. If it differs
+  from the first page's, throw away what you have of that table and start it
+  again without `after`.
+- **Errors in a part.** Files: `not_allowed`, `missing`, `unreadable`. Tables:
+  `not_allowed`, `missing`, `changed`, `unreadable`, `bad_position`,
+  `row_too_large`, `line_break_in_name`, `timeout`. They never stop the rest of
+  the answer. A table named twice in one request is refused (`cm_backup_twice`).
+- **Needs** `$wpdb->dbh` to be `mysqli` on MySQL or MariaDB.
+
+Three meta keys any ability can use:
+
+| Meta | Effect |
+|---|---|
+| `cm_list_if` | A callback; `tools/list` leaves the tool out when it returns false. Calling it is not affected: that is the permission callback's job |
+| `cm_structured_only` | The answer is only in `structuredContent`; `content` is empty, so big data is not sent twice. Refused in a batch |
+| `cm_quiet` | The name of a tool. No activity log row when the app itself calls this one within 6 hours of that one. Everybody else's tries are logged |
+
 ## Renaming again
 
 `bin/connector-prefix.php` did the rename with PHP's tokenizer: it changes

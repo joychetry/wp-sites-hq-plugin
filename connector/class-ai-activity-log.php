@@ -136,11 +136,30 @@ class WPSHQ_AI_Activity_Log {
 		if ( 0 !== strpos( $name, 'classic-monks/' ) && ! ( function_exists( 'wpshq_mcp_is_mcp_credential' ) && wpshq_mcp_is_mcp_credential() ) ) {
 			return false;
 		}
+		// cm_quiet names a tool: one of hundreds of calls that follow it, and its row stands for them. Anybody else's try is
+		// logged, and so is the first call of a connection that did not start with that tool.
+		$start = $ability->get_meta_item( 'cm_quiet' );
+		if ( $start && function_exists( 'wpshq_is_operator_request' ) && wpshq_is_operator_request() && self::has_recent( array( $start, $name ) ) ) {
+			return false;
+		}
 		$annotations = class_exists( 'WPSHQ_MCP_Server' ) ? WPSHQ_MCP_Server::annotations( $ability ) : (array) $ability->get_meta_item( 'annotations', array() );
 		/**
 		 * Whether read-only abilities are logged too. Off by default to keep the log about changes.
 		 */
 		return empty( $annotations['readonly'] ) || apply_filters( 'wpshq_ai_log_reads', false );
+	}
+
+	/**
+	 * Whether this connection has a row for one of these abilities from the last six hours.
+	 *
+	 * @param string[] $names Ability names.
+	 * @return bool
+	 */
+	private static function has_recent( array $names ) {
+		global $wpdb;
+		$marks = implode( ', ', array_fill( 0, count( $names ), '%s' ) );
+		$sql   = "SELECT 1 FROM %i WHERE connection_uuid = %s AND created_at > %s AND ability IN ($marks) LIMIT 1";
+		return (bool) $wpdb->get_var( $wpdb->prepare( $sql, array_merge( array( self::table(), self::caller()['uuid'], gmdate( 'Y-m-d H:i:s', time() - 6 * HOUR_IN_SECONDS ) ), $names ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter -- prepared; own log table
 	}
 
 	public static function on_invoked( $name, $input, $ability ) {
@@ -218,8 +237,14 @@ class WPSHQ_AI_Activity_Log {
 	}
 
 	public static function on_after_execute( $name, $input, $result ) {
+		if ( ! self::current_id( $name ) ) {
+			return; // Not logged: don't turn megabytes into a summary nobody reads.
+		}
 		self::remember_after_state( $name, $input );
-		self::finish( $name, 'ok', self::summarize( $result ) );
+		// What a quiet tool returns is the site's own data, which has no place in the log.
+		$ability = wp_get_ability( $name );
+		$quiet   = $ability && $ability->get_meta_item( 'cm_quiet' );
+		self::finish( $name, 'ok', $quiet ? __( 'Read the site\'s data without starting a backup first. Further reads with this tool in the next hours are not listed.', 'wp-sites-hq' ) : self::summarize( $result ) );
 	}
 
 	/**
