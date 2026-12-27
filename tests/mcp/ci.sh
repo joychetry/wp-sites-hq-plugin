@@ -15,7 +15,7 @@ WP_VERSION=${CM_WP_VERSION:-7.1.3}
 SUITES=("$@")
 ((${#SUITES[@]})) || [[ $(printf '%s\n' 7.1 "$WP_VERSION" | sort -V | head -1) == 7.1 ]] || SUITES=(legacy)
 ((${#SUITES[@]})) || [[ -z ${CM_DB:-} ]] || SUITES=(backup-refused backup-files backup-rows backup-proof)
-((${#SUITES[@]})) || SUITES=(annotations smoke protocol approvals trust site wrappers wrappers2 content m6 m7 m10 m8 media2 acf oauth oauth-objcache hq-status pending-approvals revoke oauth-grace operator login-link updates rollback rollback-attacks kept-versions backup-refused snapshot admin-page loader folder-password deactivate uninstall)
+((${#SUITES[@]})) || SUITES=(annotations smoke protocol approvals trust site wrappers wrappers2 content m6 m7 m10 m8 media2 acf oauth oauth-objcache hq-status pending-approvals plugin-tools revoke oauth-grace operator login-link updates rollback rollback-attacks kept-versions backup-refused snapshot admin-page loader folder-password deactivate uninstall)
 
 PORT=${CM_PORT:-8889}
 export CM_SITE_ROOT=${CM_SITE_ROOT:-$(mktemp -d)}

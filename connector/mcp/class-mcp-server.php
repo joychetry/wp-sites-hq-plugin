@@ -91,6 +91,19 @@ class WPSHQ_MCP_Server {
 	/** @var bool Whether the message being answered is part of a batch. */
 	private static $in_batch = false;
 
+	/** @var bool Whether another plugin's tool has run in this request. Stays set: such a tool can leave code for later. */
+	private static $plugin_tool_ran = false;
+
+	/** @var array Name and input of the ability tools/call is running. */
+	private static $asked = array();
+
+	/**
+	 * Whether an ability runs because of another plugin's tool, not because the client asked for it by name.
+	 */
+	public static function run_by_plugin_tool( $name, $input ) {
+		return self::$plugin_tool_ran && array( $name, $input ) !== self::$asked;
+	}
+
 	/**
 	 * The ability the MCP client asked for by name in the tools/call that is running. An ability that must not be
 	 * reached through another tool or a plugin's code during a trusted request compares it with its own name.
@@ -873,7 +886,9 @@ class WPSHQ_MCP_Server {
 		// WP < 7.1 never fires wp_pre_execute_ability, where enforce_scope normally runs (and gets logged).
 		$output = WPSHQ_MCP_Approvals::supported() ? null : self::enforce_scope( null, $name, $input, $ability );
 		if ( ! is_wp_error( $output ) ) {
-			self::$called = $name;
+			self::$called          = $name;
+			self::$asked           = array( $name, $input );
+			self::$plugin_tool_ran = self::$plugin_tool_ran || $external;
 			try {
 				$output = $ability->execute( $input );
 			} catch ( Throwable $e ) {
@@ -882,6 +897,7 @@ class WPSHQ_MCP_Server {
 				$output = new WP_Error( 'cm_mcp_tool_exception', __( 'The tool failed with an internal error. Details are in the site\'s PHP error log.', 'wp-sites-hq' ) );
 			}
 			self::$called = '';
+			self::$asked  = array();
 		}
 
 		if ( is_wp_error( $output ) && 'cm_approval_required' === $output->get_error_code() && self::$modern && isset( self::$client_caps['elicitation']['url'] ) ) {

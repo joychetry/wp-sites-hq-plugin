@@ -20,6 +20,9 @@ connector library in `connector/` has its own version, named in each entry.
   site's, stored procedures, and folders that can't be opened.
 - A tool can no longer call another tool through the connection. An app calls
   each one itself.
+- Security: while another plugin's tool runs, and for whatever it leaves for
+  later in the same request, the WP Sites HQ app's own sign-in no longer skips
+  approval, and tools reserved for the app are refused. Also in 0.4.2.
 - Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
   backed up this way, and are told so.
 - Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in
