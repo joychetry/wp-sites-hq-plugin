@@ -4,7 +4,7 @@ Tags: site management, remote management, updates, mcp, oauth
 Requires at least: 7.1
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.4.1
+Stable tag: 0.4.2
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -74,6 +74,9 @@ This plugin checks GitHub for updates. It sends nothing else anywhere on its own
 Other requests happen only when a connected app or you ask for them, and only to the address that task needs: verifying a plugin's files fetches its checksums from downloads.wordpress.org, importing an image fetches the image link the app gives, an app signing in has its client details read from its own address, and health checks load this site's own pages. Plugin, theme and core installs and updates go through WordPress itself.
 
 == Changelog ==
+
+= 0.4.2 - 2026-12-27 =
+* Security fix. If you connect AI apps to this site, please update, and update the WP Sites HQ app to 0.7.2 too. On some sites an AI app could make a change without the approval you have to give. It takes another plugin that offers its own tools to AI apps, and an administrator who allowed that plugin for the app's connection, which is off unless somebody turned it on. Now a change that another plugin's tool makes through this connector waits for your approval, also when the request came through the WP Sites HQ app. What you do in the app yourself works as before.
 
 = 0.4.1 - 2026-12-23 =
 * Updates no longer show a plugin or theme as waiting when its own updater keeps offering the version you already have (seen with Admin and Site Enhancements Pro, which kept showing "9.5.3 to 9.5.3" after the update ran). Only a newer version counts as an update now, and the update tools refuse a same or older version instead of reinstalling or going back a version. Thanks to kwsim539 for reporting it.

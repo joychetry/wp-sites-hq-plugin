@@ -18,11 +18,6 @@ connector library in `connector/` has its own version, named in each entry.
   the sign-ins of connected apps are left out. Whatever is left out is named
   with the reason: also uploads kept outside WordPress, tables that aren't this
   site's, stored procedures, and folders that can't be opened.
-- A tool can no longer call another tool through the connection. An app calls
-  each one itself.
-- Security: while another plugin's tool runs, and for whatever it leaves for
-  later in the same request, the WP Sites HQ app's own sign-in no longer skips
-  approval, and tools reserved for the app are refused. Also in 0.4.2.
 - Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
   backed up this way, and are told so.
 - Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in
@@ -43,6 +38,21 @@ connector library in `connector/` has its own version, named in each entry.
   nothing is changed.
 - Fixed: an update that fails for a plugin made of a single file can no longer
   put the other plugins on the site at risk.
+
+## 0.4.2 - 2026-12-27
+
+- Security fix, connector 1.0.8. Everyone who connects AI apps should update,
+  and update the WP Sites HQ app to 0.7.2 too. On some sites an AI app could
+  make a change without the approval a person has to give. It takes another
+  plugin that offers its own tools to AI apps, and an administrator who allowed
+  that plugin for the app's connection, which is off by default.
+- While another plugin's tool runs, and for whatever it leaves for later in the
+  same request, the WP Sites HQ app's own sign-in no longer skips approval, and
+  tools reserved for the app are refused. A change waits for approval in
+  wp-admin and runs once after it. What the app asks for itself, connections
+  marked "skip approvals" and the tools of Classic Monks Pro work as before.
+- The MCP endpoint answers one message per HTTP request. A JSON-RPC batch still
+  counts as one message.
 
 ## 0.4.1 - 2026-12-23
 

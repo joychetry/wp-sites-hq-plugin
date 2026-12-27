@@ -82,9 +82,6 @@ class WPSHQ_MCP_Server {
 	/** @var array Client capabilities declared in the current modern request's _meta. */
 	private static $client_caps = array();
 
-	/** @var string Ability that tools/call is running, '' otherwise. */
-	private static $called = '';
-
 	/** @var bool Whether this HTTP request's own message has been taken on. */
 	private static $answered = false;
 
@@ -94,7 +91,7 @@ class WPSHQ_MCP_Server {
 	/** @var bool Whether another plugin's tool has run in this request. Stays set: such a tool can leave code for later. */
 	private static $plugin_tool_ran = false;
 
-	/** @var array Name and input of the ability tools/call is running. */
+	/** @var array Name and input of the ability tools/call is running, empty otherwise. */
 	private static $asked = array();
 
 	/**
@@ -105,13 +102,13 @@ class WPSHQ_MCP_Server {
 	}
 
 	/**
-	 * The ability the MCP client asked for by name in the tools/call that is running. An ability that must not be
-	 * reached through another tool or a plugin's code during a trusted request compares it with its own name.
+	 * The ability the MCP client asked for by name in the tools/call that is running, '' otherwise. An ability that runs
+	 * only when asked for by name compares it with its own.
 	 *
 	 * @return string
 	 */
 	public static function called_tool() {
-		return self::$called;
+		return self::$asked[0] ?? '';
 	}
 
 	public static function init() {
@@ -468,8 +465,7 @@ class WPSHQ_MCP_Server {
 	}
 
 	/**
-	 * Answers the message of this HTTP request, once. Code that runs inside a tool, or that a tool leaves behind for later
-	 * in the request, can't send another one with the connection's rights: neither while the tool runs nor after it.
+	 * Answers the message of this HTTP request, once: a tool can't send another with the connection's rights.
 	 */
 	public static function handle( WP_REST_Request $request ) {
 		if ( self::$answered ) {
@@ -886,7 +882,6 @@ class WPSHQ_MCP_Server {
 		// WP < 7.1 never fires wp_pre_execute_ability, where enforce_scope normally runs (and gets logged).
 		$output = WPSHQ_MCP_Approvals::supported() ? null : self::enforce_scope( null, $name, $input, $ability );
 		if ( ! is_wp_error( $output ) ) {
-			self::$called          = $name;
 			self::$asked           = array( $name, $input );
 			self::$plugin_tool_ran = self::$plugin_tool_ran || $external;
 			try {
@@ -896,8 +891,7 @@ class WPSHQ_MCP_Server {
 				error_log( sprintf( 'Classic Monks MCP: %s threw %s: %s in %s:%d', $name, get_class( $e ), $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 				$output = new WP_Error( 'cm_mcp_tool_exception', __( 'The tool failed with an internal error. Details are in the site\'s PHP error log.', 'wp-sites-hq' ) );
 			}
-			self::$called = '';
-			self::$asked  = array();
+			self::$asked = array();
 		}
 
 		if ( is_wp_error( $output ) && 'cm_approval_required' === $output->get_error_code() && self::$modern && isset( self::$client_caps['elicitation']['url'] ) ) {
