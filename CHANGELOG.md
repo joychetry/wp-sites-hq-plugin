@@ -5,6 +5,21 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+## 0.4.2 - 2026-12-27
+
+- Security fix, connector 1.0.8. Everyone who connects AI apps should update,
+  and update the WP Sites HQ app to 0.7.2 too. On some sites an AI app could
+  make a change without the approval a person has to give. It takes another
+  plugin that offers its own tools to AI apps, and an administrator who allowed
+  that plugin for the app's connection, which is off by default.
+- While another plugin's tool runs, and for whatever it leaves for later in the
+  same request, the WP Sites HQ app's own sign-in no longer skips approval, and
+  tools reserved for the app are refused. A change waits for approval in
+  wp-admin and runs once after it. What the app asks for itself, connections
+  marked "skip approvals" and the tools of Classic Monks Pro work as before.
+- The MCP endpoint answers one message per HTTP request. A JSON-RPC batch still
+  counts as one message.
+
 ## 0.4.1 - 2026-12-23
 
 - Connector 1.0.7: a plugin or theme whose own updater keeps offering the
