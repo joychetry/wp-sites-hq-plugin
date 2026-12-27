@@ -100,7 +100,7 @@ check 'asking again finds nobody' "$(ask '{"do":"keep"}' | jq -c '.status')" 404
 snap kept
 
 # --- Only files, only the database
-rs_clean; rs_damage
+rs_damage
 rs begin >/dev/null; rs send "$WORK/b" files >/dev/null; snap loaded; rs switch >/dev/null; snap files
 check 'only files: no table changes' "$(differs loaded files | tr ' ' '\n' | grep '^wp_\|^structure')" ''
 check 'and all files are back' "$(differs original files | tr ' ' '\n' | grep -v '^wp_\|^structure\|,$')" ''

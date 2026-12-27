@@ -89,8 +89,10 @@ check 'a line that is none' "$(rs plan '{"k":"exec","r":"wordpress","p":"x"}') $
 put() { ask "$(jq -cn --argjson i "$1" --argjson a "${2:-0}" --argjson s "${3:-4}" --arg h "${4:-$(printf EVIL | sha256sum | cut -d' ' -f1)}" '{do: "put", items: [{id: $i, at: $a, size: $s, data: "RVZJTA==", gz: false, sha256: $h}]}')" | jq -r '.error // "stored"'; }
 check 'pieces go nowhere but into their place' "$(put '"../x"') $(put '"site"') $(put '"s1/../../x"') $(put 0) $(put -1) $(put '"files\n"') $(put '[1]') $(put null)" 'bad_request bad_request bad_request bad_request bad_request bad_request bad_request bad_request'
 check 'nor over an end, before a beginning, with a gap, or broken' "$(put 1 0 3) $(put 1 -1) $(put 1 9 20) $(put 1 0 4 "$(printf 0%.0s {1..64})")" 'bad_position bad_position bad_position broken_piece'
+sent() { ask "$(jq -cn --argjson i "$1" --argjson a "$2" --argjson l "$3" --arg h "$(printf %s "$4" | sha256sum | cut -d' ' -f1)" '{do: "compare", items: [{id: $i, at: $a, len: $l, size: 4, sha256: $h}]}')" | jq -c .same; }
+check 'what was sent already is not sent again' "$(put 1) $(sent 1 0 4 EVIL) $(sent 1 0 2 EV) $(sent 1 0 4 GOOD) $(sent 2 0 4 EVIL) $(sent -1 0 4 EVIL) $(sent '"site"' 0 4 EVIL)" 'stored [true] [true] [false] [false] [false] [false]'
 ln -s "$SECRET/secret.txt" "$(work)/000007.part"; ln "$F/a.txt" "$(work)/000008.part"
-check 'nor through a link in the working folder' "$(put 7) $(put 8) $(outside) $(cat "$F/a.txt")" 'not_allowed not_allowed safe two'
+check 'nor through a link in the working folder' "$(put 7) $(put 8) $(sent 7 0 14 SECRET-OUTSIDE) $(outside) $(cat "$F/a.txt")" 'not_allowed not_allowed [false] safe two'
 find "$(work)" -name '00000[78].part' -delete
 check 'the site is as it was' "$(changed)" ''
 

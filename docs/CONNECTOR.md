@@ -193,7 +193,8 @@ The copy in the plugin has no secret and answers 404.
   goes on where the last one was. One request at a time: a second one is
   answered `busy`.
 - **`do`** is one of these, and each can be asked again after a lost answer:
-  `look` (can it be done here), `compare` (which files are already the same),
+  `look` (can it be done here), `compare` (which files are already the same,
+  or with `id` what of them was already sent),
   `put` (pieces of files and of the plan), `rows` (tables), `switch`, `settle`
   (ends the maintenance page), `undo`, `keep`, `discard`, `state`. What a time
   limit cut short answers `done: false`: ask again.

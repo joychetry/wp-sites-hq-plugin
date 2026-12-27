@@ -16,7 +16,7 @@ rs_site() {
     chmod 640 "$u/was-file"; touch -d '2001-02-03 04:05:06' "$u/was-file"; chmod 750 "$u/2026/empty"
     sql "DROP TABLE IF EXISTS wp_cm_line, wp_cm_order, wp_cm_old, wp_cm_later;
         CREATE TABLE wp_cm_order (id INT PRIMARY KEY AUTO_INCREMENT, who VARCHAR(50) NOT NULL, total DECIMAL(9,2)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-        CREATE TABLE wp_cm_line (id INT PRIMARY KEY AUTO_INCREMENT, order_id INT NOT NULL, what TEXT, twice INT GENERATED ALWAYS AS (order_id * 2) STORED, CONSTRAINT wp_cm_line_ibfk_1 FOREIGN KEY (order_id) REFERENCES wp_cm_order (id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        CREATE TABLE wp_cm_line (id INT PRIMARY KEY AUTO_INCREMENT, order_id INT NOT NULL, what TEXT, twice INT GENERATED ALWAYS AS (CHAR_LENGTH(what)) STORED, CONSTRAINT wp_cm_line_ibfk_1 FOREIGN KEY (order_id) REFERENCES wp_cm_order (id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
         CREATE TABLE wp_cm_old (n INT NOT NULL, t VARCHAR(20)) ENGINE=MyISAM DEFAULT CHARSET=latin1;
         INSERT INTO wp_cm_order (who, total) VALUES ('Ann ''q'' \\\\', 1.50), ('Bob\\n', 2), ('🎉', NULL);
         INSERT INTO wp_cm_line (order_id, what) VALUES (1, 'x'), (1, NULL), (3, 'ü');

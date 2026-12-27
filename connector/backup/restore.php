@@ -720,7 +720,8 @@ function wpshq_restore_bytes( $size ) {
  * Which parts of files are already as the app has them. What time didn't allow is null.
  *
  * @param array $c     Context.
- * @param array $input items: r, p, at, len, sha256, and size, the whole file's.
+ * @param array $input items: r, p, at, len, sha256, and size, the whole file's. With id instead of r and p: of what was
+ *                     sent for that line of the plan, which may be shorter still.
  * @return array
  */
 function wpshq_restore_compare( $c, $input ) {
@@ -730,10 +731,16 @@ function wpshq_restore_compare( $c, $input ) {
 			$same[] = null;
 			continue;
 		}
-		$target = wpshq_restore_target( $c, $item['r'] ?? null, $item['p'] ?? null );
+		$sent   = is_int( $item['id'] ?? null ) && $item['id'] > 0;
+		$full   = $sent ? wpshq_restore_kept( $c, $item['id'], 'part' ) : '';
+		$target = $sent ? array(
+			'dir'  => $c['work'],
+			'name' => './' . basename( $full ),
+			'full' => $full,
+		) : wpshq_restore_target( $c, $item['r'] ?? null, $item['p'] ?? null );
 		$same[] = null !== $target && true === wpshq_backup_in(
 			$target['dir'],
-			function () use ( $target, $item ) {
+			function () use ( $target, $item, $sent ) {
 				if ( 'file' !== wpshq_backup_kind( @lstat( $target['name'] ) ) ) {
 					return false; // A pipe would wait for ever.
 				}
@@ -746,7 +753,7 @@ function wpshq_restore_compare( $c, $input ) {
 				fseek( $file, (int) $item['at'] );
 				$read = hash_update_stream( $hash, $file, (int) $item['len'] );
 				fclose( $file );
-				return $stat && $stat['size'] === (int) $item['size'] && $read === (int) $item['len'] && hash_equals( hash_final( $hash ), (string) $item['sha256'] );
+				return $stat && ( $sent ? $stat['size'] <= (int) $item['size'] : $stat['size'] === (int) $item['size'] ) && $read === (int) $item['len'] && hash_equals( hash_final( $hash ), (string) $item['sha256'] );
 			}
 		);
 	}
