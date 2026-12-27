@@ -13,10 +13,15 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-// How a session has to be set up to load the rows and structures as they were read.
-const WPSHQ_BACKUP_SESSION = "SET NAMES utf8mb4; SET SESSION sql_mode='NO_AUTO_VALUE_ON_ZERO', time_zone='+00:00', foreign_key_checks=0, unique_checks=0;";
-// Rows looked at per query, and bytes per INSERT: a loading server must accept the statement (max_allowed_packet).
+// How a session has to be set up to load the rows and structures as they were read, one statement each.
+const WPSHQ_BACKUP_SESSION = array(
+	'SET NAMES utf8mb4',
+	"SET SESSION sql_mode='NO_AUTO_VALUE_ON_ZERO,ALLOW_INVALID_DATES', time_zone='+00:00', foreign_key_checks=0, unique_checks=0",
+);
+// Rows looked at per query at most, with a key and without, and bytes per INSERT: a loading server must accept the
+// statement (max_allowed_packet).
 const WPSHQ_BACKUP_ROWS      = 5000;
+const WPSHQ_BACKUP_COUNTED   = 50000;
 const WPSHQ_BACKUP_STATEMENT = 262144;
 
 /**
@@ -53,7 +58,8 @@ function wpshq_backup_all( $db, $sql ) {
 
 /**
  * Runs $read inside one read-only snapshot, in a session that shows the stored bytes: UTC for TIMESTAMP, no conversion
- * of text, no SQL mode that changes what is shown. The session is the site's own, so it is put back afterwards.
+ * of text, no SQL mode that changes what is shown. No query may run longer than the request does: PHP does not notice when
+ * the app gives up, and the database would go on. The session is the site's own, so it is put back afterwards.
  *
  * @param callable $read Gets the mysqli connection.
  * @return mixed What $read returns.
@@ -64,8 +70,17 @@ function wpshq_backup_reading( $read ) {
 	$db   = $wpdb->dbh;
 	$vars = array( 'character_set_client', 'character_set_results', 'collation_connection', 'sql_mode', 'time_zone', 'sql_quote_show_create' );
 	$was  = wpshq_backup_query( $db, 'SELECT @@SESSION.' . implode( ', @@SESSION.', $vars ) )->fetch_row();
+	// MariaDB counts in seconds, MySQL in milliseconds. A server that knows neither has no limit.
+	list( $limit, $second ) = false !== stripos( (string) $db->server_info, 'mariadb' ) ? array( 'max_statement_time', 1 ) : array( 'max_execution_time', 1000 );
+	$limited                = null;
 	try {
-		wpshq_backup_query( $db, "SET NAMES utf8mb4, character_set_results = NULL, sql_mode = '', time_zone = '+00:00', sql_quote_show_create = 1" );
+		$limited = wpshq_backup_query( $db, 'SELECT @@SESSION.' . $limit )->fetch_row()[0];
+		wpshq_backup_query( $db, 'SET SESSION ' . $limit . ' = ' . wpshq_backup_limits()['seconds'] * $second );
+	} catch ( RuntimeException $e ) {
+		$limited = null;
+	}
+	try {
+		wpshq_backup_query( $db, "SET NAMES utf8mb4, character_set_results = NULL, sql_mode = 'ALLOW_INVALID_DATES', time_zone = '+00:00', sql_quote_show_create = 1" );
 		// A snapshot needs this level, and hosts change the default. It holds for the next transaction only.
 		wpshq_backup_query( $db, 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' );
 		wpshq_backup_query( $db, 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY' );
@@ -76,6 +91,9 @@ function wpshq_backup_reading( $read ) {
 			$back[] = $var . ' = ' . ( null === $was[ $i ] ? 'NULL' : wpshq_backup_quote( $was[ $i ] ) );
 		}
 		$back[5] = 'sql_quote_show_create = ' . (int) $was[5];
+		if ( null !== $limited ) {
+			$back[] = $limit . ' = ' . (float) $limited;
+		}
 		try {
 			wpshq_backup_query( $db, 'ROLLBACK' );
 			wpshq_backup_query( $db, 'SET ' . implode( ', ', $back ) );
@@ -119,7 +137,7 @@ function wpshq_backup_quote( $text ) {
  * What the database has for this site, and what it has that is left out.
  *
  * @param mysqli $db Connection.
- * @return array{tables: array[], left_out: array[]} Tables as information_schema.TABLES lists them.
+ * @return array{tables: array<string, array>, left_out: array[]} Tables as information_schema.TABLES lists them.
  */
 function wpshq_backup_site_tables( $db ) {
 	global $wpdb;
@@ -130,9 +148,12 @@ function wpshq_backup_site_tables( $db ) {
 		return $fold ? strtolower( $name ) : $name;
 	};
 	$found = array();
+	$rest  = array();
 	foreach ( wpshq_backup_all( $db, 'SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS, DATA_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()' ) as $row ) {
 		if ( str_starts_with( $plain( $row['table_name'] ), $plain( $prefix ) ) ) {
 			$found[ $plain( $row['table_name'] ) ] = $row;
+		} else {
+			$rest[ $plain( $row['table_name'] ) ] = $row;
 		}
 	}
 	// Another WordPress whose prefix starts with ours ("wp_" and "wp_shop_"). All four, because a plugin may well have a
@@ -161,13 +182,57 @@ function wpshq_backup_site_tables( $db ) {
 			$out['left_out'][] = wpshq_backup_left_out_name( 'other_site' === $why ? 'table' : $why, $row['table_name'], $why );
 		}
 	}
+	// CUSTOM_USER_TABLE and CUSTOM_USER_META_TABLE can name any table, also one that several sites share.
+	foreach ( array( $wpdb->users, $wpdb->usermeta ) as $name ) {
+		$row = $rest[ $plain( $name ) ] ?? null;
+		if ( isset( $found[ $plain( $name ) ] ) ) {
+			continue;
+		}
+		if ( $row && 'BASE TABLE' === $row['table_type'] && wpshq_backup_users_alone( $db, ( $found + $rest )[ $plain( $wpdb->usermeta ) ] ?? null ) ) {
+			$out['tables'][ $row['table_name'] ] = $row;
+		} else {
+			$out['left_out'][] = wpshq_backup_left_out_name( 'table', $name, $row ? 'shared_users' : 'other_database' );
+		}
+		unset( $rest[ $plain( $name ) ] );
+	}
+	foreach ( $rest as $row ) {
+		$out['left_out'][] = wpshq_backup_left_out_name( in_array( $row['table_type'], array( 'VIEW', 'SEQUENCE' ), true ) ? strtolower( $row['table_type'] ) : 'table', $row['table_name'], 'other_prefix' );
+	}
 	return $out;
+}
+
+/**
+ * Whether users with another prefix belong to this site alone. Every site keeps a user's role under its own prefix, so
+ * what else is in there tells. A plugin's name that looks like another site's counts as one: then the tables are only named.
+ *
+ * @param mysqli     $db   Connection.
+ * @param array|null $meta The table of user details, when it is in this database.
+ * @return bool
+ */
+function wpshq_backup_users_alone( $db, $meta ) {
+	global $wpdb;
+	if ( ! $meta ) {
+		return false;
+	}
+	$keys = array_column( wpshq_backup_query( $db, 'SELECT DISTINCT meta_key FROM ' . wpshq_backup_name( $meta['table_name'] ) . " WHERE meta_key LIKE '%capabilities'" )->fetch_all(), 0 );
+	$ours = preg_grep( '/^' . preg_quote( $wpdb->base_prefix, '/' ) . ( is_multisite() ? '(\d+_)?' : '' ) . 'capabilities$/D', $keys );
+	return $keys && count( $ours ) === count( $keys );
+}
+
+/**
+ * Whether two pages of a table inside one transaction are of one moment.
+ *
+ * @param array $row From wpshq_backup_site_tables().
+ * @return bool
+ */
+function wpshq_backup_has_snapshot( $row ) {
+	return 'innodb' === strtolower( (string) $row['engine'] );
 }
 
 /**
  * An entry of left_out that is not a file.
  *
- * @param string $what table, view, sequence or trigger.
+ * @param string $what table, rows (the table comes without them), view, sequence, trigger, procedure, function or event.
  * @param string $name Its name.
  * @param string $why  Why.
  * @return array
@@ -207,7 +272,8 @@ function wpshq_backup_rank( $name ) {
  * The database for backup-start.
  *
  * @param mysqli $db Connection.
- * @return array{server: array, tables: array[], left_out: array[]}
+ * @return array{server: array, tables: array[], left_out: array[], uploads: string[]} Uploads: the folders a network's other
+ *                                                                                     sites were given in the database.
  */
 function wpshq_backup_database( $db ) {
 	global $wpdb;
@@ -215,25 +281,51 @@ function wpshq_backup_database( $db ) {
 	$found   = wpshq_backup_site_tables( $db );
 	$shapes  = wpshq_backup_shapes( $db, null );
 	$tables  = array();
+	$uploads = array();
 	foreach ( $found['tables'] as $name => $row ) {
+		$name     = (string) $name;
+		$key      = $shapes[ $name ]['key'] ?? array();
 		$tables[] = array(
-			'name'   => (string) $name,
-			'rows'   => (int) $row['table_rows'],
-			'bytes'  => (int) $row['data_length'],
-			'key'    => $shapes[ $name ]['key'] ?? array(),
-			'engine' => (string) $row['engine'],
+			'name'     => $name,
+			'rows'     => (int) $row['table_rows'],
+			'bytes'    => (int) $row['data_length'],
+			'key'      => $key,
+			'paged'    => $key ? 'key' : 'count',
+			'engine'   => (string) $row['engine'],
+			'snapshot' => wpshq_backup_has_snapshot( $row ),
 		);
+		if ( wpshq_backup_is_sign_ins( $name ) ) {
+			$found['left_out'][] = wpshq_backup_left_out_name( 'rows', $name, 'sign_ins' );
+		}
+		if ( is_multisite() && preg_match( '/^\d+_options$/D', substr( $name, strlen( $wpdb->base_prefix ) ) ) ) {
+			$uploads = array_merge( $uploads, array_column( wpshq_backup_query( $db, 'SELECT option_value FROM ' . wpshq_backup_name( $name ) . " WHERE option_name = 'upload_path' AND option_value <> ''" )->fetch_all(), 0 ) );
+		}
 	}
-	$start = strlen( $wpdb->base_prefix );
+	$rank = function ( $name ) use ( $wpdb ) {
+		return array( $name === $wpdb->users ? 0 : ( $name === $wpdb->usermeta ? 2 : wpshq_backup_rank( substr( $name, strlen( $wpdb->base_prefix ) ) ) ), $name );
+	};
 	usort(
 		$tables,
-		function ( $a, $b ) use ( $start ) {
-			return array( wpshq_backup_rank( substr( $a['name'], $start ) ), $a['name'] ) <=> array( wpshq_backup_rank( substr( $b['name'], $start ) ), $b['name'] );
+		function ( $a, $b ) use ( $rank ) {
+			return $rank( $a['name'] ) <=> $rank( $b['name'] );
 		}
 	);
 	foreach ( wpshq_backup_all( $db, 'SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()' ) as $row ) {
 		if ( isset( $found['tables'][ $row['event_object_table'] ] ) ) {
 			$found['left_out'][] = wpshq_backup_left_out_name( 'trigger', $row['trigger_name'], 'trigger' );
+		}
+	}
+	// They have no prefix, so whose they are can't be told. The database shows only those its user may see.
+	foreach ( array(
+		'routine' => 'SELECT ROUTINE_TYPE what, ROUTINE_NAME name FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()',
+		'event'   => "SELECT 'event' what, EVENT_NAME name FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE()",
+	) as $kind => $query ) {
+		try {
+			foreach ( wpshq_backup_all( $db, $query ) as $row ) {
+				$found['left_out'][] = wpshq_backup_left_out_name( strtolower( $row['what'] ), $row['name'], strtolower( $row['what'] ) );
+			}
+		} catch ( RuntimeException $e ) {
+			$found['left_out'][] = wpshq_backup_left_out_name( $kind, '*', 'unreadable' );
 		}
 	}
 	return array(
@@ -245,14 +337,27 @@ function wpshq_backup_database( $db ) {
 		),
 		'tables'   => $tables,
 		'left_out' => $found['left_out'],
+		'uploads'  => $uploads,
 	);
+}
+
+/**
+ * The connections of apps to this site: credentials that would come back to life with a restore, so without their rows.
+ *
+ * @param string $table Table.
+ * @return bool
+ */
+function wpshq_backup_is_sign_ins( $table ) {
+	return str_ends_with( strtolower( $table ), 'cm_mcp_oauth_tokens' );
 }
 
 /**
  * Columns and paging key of a table, or of every table.
  *
  * The key is the primary key, or a unique key without NULL, of types that compare with a written value the way they are
- * sorted. An ENUM is sorted by its position but compared as text, so a table with one in its key is paged by counting.
+ * sorted. An ENUM is sorted by its position but compared as text, so a table with one in its key is paged by counting. So is
+ * one whose key holds only the start of a value or a hash of it, or runs backwards: the server then sorts by itself, and
+ * only by the first kilobyte of each value.
  *
  * @param mysqli      $db    Connection.
  * @param string|null $table A name the database listed.
@@ -274,7 +379,7 @@ function wpshq_backup_shapes( $db, $table ) {
 	$keys = array();
 	foreach ( wpshq_backup_all( $db, 'SELECT * FROM information_schema.STATISTICS' . $where . ' AND NON_UNIQUE = 0 ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX' ) as $row ) {
 		$column = $shapes[ $row['table_name'] ]['columns'][ (string) $row['column_name'] ] ?? null;
-		$good   = $column && $column['sorts'] && 'YES' !== $row['nullable'] && 'NO' !== ( $row['is_visible'] ?? '' ) && 'YES' !== ( $row['ignored'] ?? '' );
+		$good   = $column && $column['sorts'] && 'BTREE' === $row['index_type'] && null === $row['sub_part'] && 'A' === $row['collation'] && 'YES' !== $row['nullable'] && 'NO' !== ( $row['is_visible'] ?? '' ) && 'YES' !== ( $row['ignored'] ?? '' );
 		$keys[ $row['table_name'] ][ $row['index_name'] ][] = $good ? $row['column_name'] : null;
 	}
 	foreach ( $shapes as $name => $shape ) {
@@ -434,11 +539,12 @@ function wpshq_backup_rows( $db, $wanted, $bytes ) {
 			break;
 		}
 		$part = array(
-			'rows'      => 0,
-			'next'      => $after,
-			'done'      => false,
-			'structure' => null,
-			'error'     => null,
+			'rows'           => 0,
+			'next'           => $after,
+			'done'           => false,
+			'structure'      => null,
+			'structure_hash' => null,
+			'error'          => null,
 		);
 		$sql  = '';
 		if ( ! isset( $tables[ $name ] ) ) {
@@ -446,12 +552,14 @@ function wpshq_backup_rows( $db, $wanted, $bytes ) {
 		} else {
 			try {
 				$name = (string) $tables[ $name ]['table_name'];
-				$part = wpshq_backup_table( $db, $name, $after, $bytes, ! $out['parts'], $sql );
+				$part = wpshq_backup_table( $db, $tables[ $name ], $after, $bytes, ! $out['parts'], $sql );
 			} catch ( RuntimeException $e ) {
 				$sql           = '';
 				$codes         = array(
 					1146 => 'missing',
 					1412 => 'changed', // Its structure changed after the snapshot began.
+					1969 => 'timeout', // MariaDB, and MySQL.
+					3024 => 'timeout',
 				);
 				$part['error'] = $codes[ $e->getCode() ] ?? 'unreadable';
 			}
@@ -473,35 +581,46 @@ function wpshq_backup_rows( $db, $wanted, $bytes ) {
  * Rows of one table.
  *
  * @param mysqli      $db    Connection.
- * @param string      $table A name the database listed.
+ * @param array       $row   The table, from wpshq_backup_site_tables().
  * @param string|null $after "next" of the page before.
  * @param int         $bytes Bytes left in this answer.
  * @param bool        $first Nothing is in the answer yet: at least one row then, whatever its size.
  * @param string      $sql   The rows.
- * @return array rows, next, done, structure, error.
+ * @return array rows, next, done, structure, structure_hash, error.
  */
-function wpshq_backup_table( $db, $table, $after, $bytes, $first, &$sql ) {
+function wpshq_backup_table( $db, $row, $after, $bytes, $first, &$sql ) {
+	$table = (string) $row['table_name'];
 	$part  = array(
-		'rows'      => 0,
-		'next'      => $after,
-		'done'      => false,
-		'structure' => null,
-		'error'     => null,
+		'rows'           => 0,
+		'next'           => $after,
+		'done'           => false,
+		'structure'      => null,
+		'structure_hash' => null,
+		'error'          => null,
 	);
+	// From here to the end of the transaction nobody can change the structure: it and the rows belong together.
+	wpshq_backup_query( $db, 'SELECT 1 FROM ' . wpshq_backup_name( $table ) . ' LIMIT 0' );
 	$shape = wpshq_backup_shapes( $db, $table )[ $table ] ?? null;
 	if ( ! $shape ) {
 		throw new RuntimeException( 'gone', 1146 );
+	}
+	// These names are in every INSERT, and a statement is one line.
+	if ( strpbrk( $table . implode( '', array_keys( $shape['columns'] ) ), "\r\n" ) ) {
+		$part['error'] = 'line_break_in_name';
+		return $part;
 	}
 	$from = wpshq_backup_after( $shape, $after );
 	if ( null === $from ) {
 		$part['error'] = 'bad_position';
 		return $part;
 	}
+	$structure = (string) wpshq_backup_query( $db, 'SHOW CREATE TABLE ' . wpshq_backup_name( $table ) )->fetch_row()[1];
+	// The counter for new rows is in there too, and is no change.
+	$part['structure_hash'] = hash( 'sha256', (string) preg_replace( '/^(\) .*?) AUTO_INCREMENT=\d+/m', '$1', $structure, 1 ) );
 	if ( null === $after || '' === $after ) {
-		$part['structure'] = (string) wpshq_backup_query( $db, 'SHOW CREATE TABLE ' . wpshq_backup_name( $table ) )->fetch_row()[1];
+		$part['structure'] = $structure;
 	}
-	// The connections of apps to this site: credentials that would come back to life with a restore.
-	if ( str_ends_with( strtolower( $table ), 'cm_mcp_oauth_tokens' ) ) {
+	if ( wpshq_backup_is_sign_ins( $table ) ) {
 		$part['next'] = null;
 		$part['done'] = true;
 		return $part;
@@ -531,37 +650,49 @@ function wpshq_backup_table( $db, $table, $after, $bytes, $first, &$sql ) {
 	$source  = ' FROM ' . wpshq_backup_name( $table );
 	$limits  = wpshq_backup_limits();
 	$line    = 0; // Length of the INSERT being written; 0: none.
+	// Measuring a row reads it, so with a key a few rows are measured first and more when they turn out small. Counting
+	// starts from the table's first row at every query: there it is one good guess, from the average row.
+	$most  = $shape['key'] ? WPSHQ_BACKUP_ROWS : WPSHQ_BACKUP_COUNTED;
+	$limit = $shape['key'] ? 1 : (int) max( 1, min( $most, $bytes / max( 20, (int) $row['data_length'] / max( 1, (int) $row['table_rows'] ) ) ) );
 
 	while ( true ) {
 		// Sizes first: they decide how many rows fit, and a row too big for this server must not be fetched at all.
-		$sizes = array_map( 'intval', array_column( wpshq_backup_query( $db, 'SELECT ' . implode( ' + ', $size ) . $source . wpshq_backup_page( $shape, $from, WPSHQ_BACKUP_ROWS ) )->fetch_all(), 0 ) );
+		$sizes = wpshq_backup_query( $db, 'SELECT ' . implode( ' + ', $size ) . $source . wpshq_backup_page( $shape, $from, $limit ) );
+		$found = $sizes->num_rows;
 		$count = 0;
+		$big   = 0;
+		$used  = 0;
 		$room  = $bytes - strlen( $sql );
-		foreach ( $sizes as $row_size ) {
-			$room -= $row_size;
-			if ( $room < 0 && ! ( $first && 0 === $part['rows'] + $count ) ) {
+		while ( $count < $found ) {
+			$row_size = (int) $sizes->fetch_row()[0];
+			if ( $row_size > $room && ! ( $first && 0 === $part['rows'] + $count ) ) {
 				break;
 			}
+			$big   = max( $big, $row_size );
+			$room -= $row_size;
+			$used += $row_size;
 			++$count;
 		}
+		$sizes->free();
 		// A row exists as often as an answer does (wpshq_backup_limits()).
-		if ( $count && $sizes[0] > $limits['chunk'] && $sizes[0] > $limits['free'] / 6 ) {
+		if ( $big > $limits['chunk'] && $big > $limits['free'] / 6 ) {
 			$part['error'] = 'row_too_large';
 			break;
 		}
 		if ( $count ) {
 			$result = wpshq_backup_query( $db, 'SELECT ' . implode( ', ', $select ) . $source . wpshq_backup_page( $shape, $from, $count ), MYSQLI_USE_RESULT );
 			$last   = null;
-			while ( $row = $result->fetch_row() ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition
+			$before = $part['rows'];
+			while ( $values_of = $result->fetch_row() ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition
 				$last   = array();
 				$values = '';
 				foreach ( $key as $i ) {
-					$last[] = (string) $row[ $i ];
+					$last[] = (string) $values_of[ $i ];
 				}
 				foreach ( $columns as $i => $column ) {
 					if ( ! $column['generated'] ) {
-						$values   .= ( '' === $values ? '(' : ',' ) . wpshq_backup_literal( $column, $row[ $i ] );
-						$row[ $i ] = null; // A big value is needed only once.
+						$values         .= ( '' === $values ? '(' : ',' ) . wpshq_backup_literal( $column, $values_of[ $i ] );
+						$values_of[ $i ] = null; // A big value is needed only once.
 					}
 				}
 				$values = ( '' === $values ? '(' : $values ) . ')';
@@ -580,16 +711,20 @@ function wpshq_backup_table( $db, $table, $after, $bytes, $first, &$sql ) {
 				throw new RuntimeException( 'read failed', (int) $db->errno );
 			}
 			if ( null !== $last ) {
-				$from = $shape['key'] ? $last : $from + $count;
+				$from = $shape['key'] ? $last : (int) $from + $part['rows'] - $before;
 			}
 		}
-		if ( $count === count( $sizes ) && $count < WPSHQ_BACKUP_ROWS ) {
+		// Without a snapshot rows can arrive between two queries: then only one that finds nothing more is the end.
+		if ( 0 === $found || ( $count === $found && $found < $limit && wpshq_backup_has_snapshot( $row ) ) ) {
 			$part['done'] = true;
 			break;
 		}
-		if ( $count < count( $sizes ) || strlen( $sql ) >= $bytes || microtime( true ) > $limits['deadline'] ) {
+		// A guess that was too low is followed by another, but not to fill the last corner by counting again.
+		$filled = $shape['key'] || $found < $limit ? strlen( $sql ) >= $bytes : 2 * strlen( $sql ) >= $bytes;
+		if ( $count < $found || $filled || microtime( true ) > $limits['deadline'] ) {
 			break;
 		}
+		$limit = (int) max( 1, min( $most, 8 * $limit, 1 + ceil( ( $bytes - strlen( $sql ) ) * $count / max( 1, $used ) ) ) );
 	}
 	$sql .= $line ? ";\n" : '';
 	if ( $part['done'] ) {

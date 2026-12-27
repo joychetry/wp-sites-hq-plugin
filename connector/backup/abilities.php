@@ -72,6 +72,10 @@ function wpshq_backup_refusal( $tool ) {
 	if ( ! class_exists( 'mysqli' ) || ! $wpdb->dbh instanceof mysqli ) {
 		return new WP_Error( 'cm_backup_database', __( 'This site doesn\'t keep its data in MySQL or MariaDB the usual way, so it can\'t be backed up from here.', 'wp-sites-hq' ), array( 'status' => 400 ) );
 	}
+	// Without them a folder can be swapped for a link while a file in it is opened.
+	if ( ! function_exists( 'chdir' ) || ! function_exists( 'getcwd' ) ) {
+		return new WP_Error( 'cm_backup_chdir', __( 'This site\'s host has turned off the PHP functions chdir and getcwd, which reading files safely needs. Ask the host to allow them.', 'wp-sites-hq' ), array( 'status' => 400 ) );
+	}
 	return null;
 }
 
@@ -127,7 +131,7 @@ function wpshq_backup_pack( $bytes ) {
  * @param array  $input       Input properties.
  * @param array  $required    Required ones.
  * @param array  $output      Output properties.
- * @param bool   $quiet       No row in the activity log when the app runs it.
+ * @param string $quiet       The tool whose row in the activity log stands for the app's calls of this one; '' for none.
  */
 function wpshq_backup_register( $tool, $label, $description, $input, $required, $output, $quiet ) {
 	$schema = array(
@@ -159,7 +163,7 @@ function wpshq_backup_register( $tool, $label, $description, $input, $required, 
 				'cm_operator_only'   => true,
 				'cm_list_if'         => 'wpshq_backup_listed',
 				'cm_structured_only' => true,
-				'cm_quiet'           => $quiet,
+				'cm_quiet'           => $quiet ? 'classic-monks/' . $quiet : false,
 				'annotations'        => array(
 					// It only reads, but saying so would open it to AI agents through WP Sites HQ 0.7.0.
 					'readonly'    => false,
@@ -209,15 +213,18 @@ function wpshq_register_backup_abilities() {
 				array(
 					'id'       => $text,
 					'writable' => $yes_no,
+					'mode'     => $number,
 				)
 			),
 			'tables'    => $list_of(
 				array(
-					'name'   => $text,
-					'rows'   => $number,
-					'bytes'  => $number,
-					'key'    => array( 'type' => 'array' ),
-					'engine' => $text,
+					'name'     => $text,
+					'rows'     => $number,
+					'bytes'    => $number,
+					'key'      => array( 'type' => 'array' ),
+					'paged'    => $text,
+					'engine'   => $text,
+					'snapshot' => $yes_no,
 				)
 			),
 			'limits'    => array( 'type' => 'object' ),
@@ -231,7 +238,7 @@ function wpshq_register_backup_abilities() {
 			),
 			'zlib'      => $yes_no,
 		),
-		false
+		''
 	);
 
 	wpshq_backup_register(
@@ -259,7 +266,14 @@ function wpshq_register_backup_abilities() {
 					'mode'  => $number,
 				)
 			),
+			'folders'  => $list_of(
+				array(
+					'path' => $text,
+					'mode' => $number,
+				)
+			),
 			'next'     => $or_null,
+			'time'     => $number,
 			'problems' => $list_of(
 				array(
 					'path' => $text,
@@ -267,7 +281,7 @@ function wpshq_register_backup_abilities() {
 				)
 			),
 		),
-		true
+		'backup-start'
 	);
 
 	wpshq_backup_register(
@@ -309,6 +323,7 @@ function wpshq_register_backup_abilities() {
 					'length' => $number,
 					'size'   => $number,
 					'mtime'  => $number,
+					'ctime'  => $number,
 					'sha256' => $text,
 					'data'   => $text,
 					'gz'     => $yes_no,
@@ -316,7 +331,7 @@ function wpshq_register_backup_abilities() {
 				)
 			),
 		),
-		true
+		'backup-start'
 	);
 
 	wpshq_backup_register(
@@ -349,20 +364,21 @@ function wpshq_register_backup_abilities() {
 		array(
 			'parts'    => $list_of(
 				array(
-					'table'     => $text,
-					'data'      => $text,
-					'gz'        => $yes_no,
-					'rows'      => $number,
-					'sha256'    => $text,
-					'next'      => $or_null,
-					'done'      => $yes_no,
-					'structure' => $or_null,
-					'error'     => $or_null,
+					'table'          => $text,
+					'data'           => $text,
+					'gz'             => $yes_no,
+					'rows'           => $number,
+					'sha256'         => $text,
+					'next'           => $or_null,
+					'done'           => $yes_no,
+					'structure'      => $or_null,
+					'structure_hash' => $or_null,
+					'error'          => $or_null,
 				)
 			),
 			'snapshot' => $number,
 		),
-		true
+		'backup-start'
 	);
 }
 
@@ -382,6 +398,7 @@ function wpshq_execute_backup_start( $input = array() ) {
 	foreach ( wpshq_backup_roots() as $id => $dir ) {
 		$roots[] = array(
 			'id'       => $id,
+			'mode'     => (int) @fileperms( $dir . '/' ) & 07777, // phpcs:ignore WordPress.PHP.NoSilencedErrors -- a folder can vanish at any moment
 			'writable' => is_writable( '' === $dir ? '/' : $dir ), // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- WP_Filesystem would need credentials, and this only asks
 		);
 	}
@@ -398,7 +415,7 @@ function wpshq_execute_backup_start( $input = array() ) {
 			'memory'  => $limits['memory'],
 			'chunk'   => $limits['chunk'],
 		),
-		'left_out'  => array_merge( wpshq_backup_left_out_files(), $database['left_out'] ),
+		'left_out'  => array_merge( wpshq_backup_left_out_files(), wpshq_backup_elsewhere( $database['uploads'] ), $database['left_out'] ),
 		'zlib'      => function_exists( 'gzencode' ),
 	);
 }
@@ -440,6 +457,9 @@ function wpshq_execute_backup_read_rows( $input ) {
 	$refusal = wpshq_backup_refusal( 'backup-read-rows' );
 	if ( $refusal ) {
 		return $refusal;
+	}
+	if ( count( array_unique( array_column( $input['tables'], 'name' ) ) ) < count( $input['tables'] ) ) {
+		return new WP_Error( 'cm_backup_twice', __( 'Ask for each table once per request.', 'wp-sites-hq' ), array( 'status' => 400 ) );
 	}
 	$bytes = min( (int) ( $input['bytes'] ?? WPSHQ_BACKUP_CHUNK ), wpshq_backup_limits()['chunk'] );
 	try {
