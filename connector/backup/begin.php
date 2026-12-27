@@ -231,40 +231,58 @@ function wpshq_restore_schedule() {
 }
 
 /**
- * Ends restores whose time is over: one that was switched stays, one that never was is removed. When one is only half
- * switched just the door goes: the app can open a new one and finish.
+ * Whether a restore of this site is open: something was sent, or it is switched and neither kept nor undone.
+ *
+ * @return bool
+ */
+function wpshq_restore_is_open() {
+	return array() !== wpshq_restore_folders();
+}
+
+/**
+ * Ends restores whose time is over: one that was switched stays, one that never was is removed. One that is half switched is
+ * left alone with its door, and so is one the app hasn't called well after the switch: then a person decides.
  *
  * @param bool $now Also those with time left (uninstall).
  */
 function wpshq_restore_prune( $now = false ) {
 	global $wpdb;
+	$folders = wpshq_restore_folders();
+	$locks   = array();
+	foreach ( $folders as $work ) {
+		$lock = wpshq_restore_lock( $work );
+		if ( 'busy' === $lock && ! $now ) {
+			return; // A step is at work.
+		}
+		$locks[] = $lock;
+	}
+	$stay = array_filter( $folders, fn( $work ) => ! wpshq_restore_may_end( $work ) );
 	$ends = 0;
 	foreach ( wpshq_restore_doors() as $file ) {
 		$until = preg_match( '/^const WPSHQ_RESTORE_EXPIRES = (\d+);/m', (string) file_get_contents( $file ), $found ) ? (int) $found[1] : 0;
-		if ( $now || $until <= time() ) {
+		if ( $now || ( $until <= time() && ! $stay ) ) {
 			unlink( $file );
 		} else {
 			$ends = $until;
 		}
 	}
-	$folders = wpshq_restore_folders();
 	if ( ! $ends && $wpdb->dbh instanceof mysqli ) {
-		foreach ( $folders as $work ) {
+		foreach ( $now ? $folders : array_diff( $folders, $stay ) as $work ) {
 			$site  = wpshq_restore_site( $work );
 			$c     = wpshq_restore_context( $work, $site ? $site : wpshq_restore_about_site(), $wpdb->dbh );
 			$phase = wpshq_restore_journal( $c )['phase'];
 			// A door that closed itself after wrong secrets leaves the rest its day.
 			if ( ! in_array( $phase, array( 'F', 'R' ), true ) && ( $now || (int) @filemtime( $work . '/site.php' ) < time() - DAY_IN_SECONDS ) ) {
-				wpshq_restore_phase( $c, 'S' === $phase || 'K' === $phase ? 'K' : 'X' );
 				try {
-					wpshq_restore_clean( $c );
-				} catch ( RuntimeException $e ) {
+					wpshq_restore_end( $c, 'S' === $phase || 'K' === $phase ? 'K' : 'X' );
+				} catch ( Exception $e ) {
 					continue; // Tomorrow again.
 				}
 			}
 		}
 		$folders = wpshq_restore_folders();
 	}
+	unset( $locks );
 	if ( ! $ends && ! $folders ) {
 		wp_clear_scheduled_hook( 'wpshq_restore_prune' );
 	}

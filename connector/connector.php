@@ -49,6 +49,7 @@ final class WPSHQ_Connector {
 		// Kept copies are cleaned up even while the connector is off.
 		add_action( 'wpshq_kept_prune', array( __CLASS__, 'prune_kept_versions' ) );
 		add_action( 'wpshq_restore_prune', array( __CLASS__, 'prune_restores' ) );
+		add_filter( 'automatic_updater_disabled', array( __CLASS__, 'restore_is_open' ) );
 		if ( file_exists( WP_CONTENT_DIR . '/wpshq-restore-done.php' ) ) {
 			self::load_restore();
 			wpshq_restore_first_request();
@@ -84,6 +85,20 @@ final class WPSHQ_Connector {
 	public static function prune_restores() {
 		self::load_restore();
 		wpshq_restore_prune();
+	}
+
+	/**
+	 * Nothing changes the site by itself while a restore can be undone: an undo would leave a new version's files with the
+	 * old one's database. A filter for WordPress' automatic updates.
+	 *
+	 * @param bool $yes What others say.
+	 * @return bool
+	 */
+	public static function restore_is_open( $yes = false ) {
+		if ( ! $yes ) {
+			self::load_restore();
+		}
+		return $yes || wpshq_restore_is_open();
 	}
 
 	/**

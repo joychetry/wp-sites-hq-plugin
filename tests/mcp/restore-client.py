@@ -10,6 +10,7 @@
   restore-client.py snapshot SITE_ROOT FILE    every file and table as they are now
   restore-client.py differs FILE FILE          the names of what is not the same in two of them
   restore-client.py kills DIR SITE_ROOT [EVERY [FIRST]]   cuts PHP off at every change of the switch and of the undo
+  restore-client.py ends SITE_ROOT      cuts "keep" off at each of its changes; what "undo" says then, and what "keep" leaves
 
 Environment: BK_URL, BK_TOKEN and RS_STATE (a file); for "kills" also DB_BASE, DB_CLIENT and DB_SOCK.
 """
@@ -288,31 +289,68 @@ class Server:
 
 
 # Every function through which the switch changes anything.
-CHANGES = ["phase", "mark", "rename", "change", "maintenance", "make_folder"]
+CHANGES = ["phase", "mark", "rename", "change", "maintenance", "make_folder", "second_name", "names_of", "delete"]
+
+
+def arm(root, ctl):
+    """Tells the file on the site to end PHP right before the change whose number is in the file ctl. Gives a server for it."""
+    s = door()
+    file = os.path.join(root, os.path.basename(s["url"]))
+    with open(file) as h:
+        code = h.read()
+    cut = f"function cm_point() {{ static $n = 0; ++$n; file_put_contents( '{ctl}.n', $n ); if ( (int) @file_get_contents( '{ctl}' ) === $n ) {{ posix_kill( getmypid(), 9 ); }} }}\n"
+    for name in CHANGES:
+        at = code.index("{\n", code.index(f"function wpshq_restore_{name}(")) + 2
+        code = code[:at] + "\tcm_point();\n" + code[at:]
+    with open(file, "w") as h:
+        h.write(code.replace("// Asked for by its own address", cut + "// Asked for by its own address"))
+    port = int(s["url"].split(":")[2].split("/")[0]) + 60
+    with open(STATE, "w") as h:
+        json.dump({**s, "url": s["url"].replace(f":{port - 60}/", f":{port}/")}, h)
+    return s, port
+
+
+def ends(root):
+    ctl, at, out, server = STATE + ".kill", 1, {"undo": [], "left": []}, None
+    while True:
+        begin()
+        put(1, b"EVIL")
+        put("files", json.dumps({"k": "file", "r": "wordpress", "p": "new.txt", "s": 4, "m": 1, "o": 420}).encode() + b"\n")
+        _, port = arm(root, ctl)
+        server = server or Server(root, port)
+        with open(ctl, "w") as h:
+            h.write("0")
+        finish("switch")
+        with open(ctl, "w") as h:
+            h.write(str(at))
+        try:
+            finish("keep")
+            whole = True
+        except Cut:
+            server.again()
+            whole = False
+        with open(ctl, "w") as h:
+            h.write("0")
+        journal = f"{root}/wp-content/wpshq-restore-{door()['work']}/journal"
+        with open(journal if os.path.exists(journal) else os.devnull) as h:
+            begun = h.read(1) != "S"
+        if not whole and begun:
+            said = ask("undo")
+            out["undo"].append(said.get("error") or said)
+        if not whole:
+            finish("keep")
+        out["left"] += [n for n in os.listdir(root) + os.listdir(root + "/wp-content") if n.startswith("wpshq-restore-") and n != "wpshq-restore-done.php"]
+        os.unlink(root + "/new.txt")
+        if whole:
+            server.run.send_signal(signal.SIGKILL)
+            return {**out, "undo": sorted(set(map(str, out["undo"]))), "points": at - 1}
+        at += 1
 
 
 def kills(d, root, every=1, first=1):
-    s, out = door(), {}
-    file = os.path.join(root, os.path.basename(s["url"]))
-    ctl = d + "/kill"
-    with open(file) as h:
-        code = h.read()
-    # A test of its own: the file on the site is told where to die, right before one of its changes.
-    cut = f"function cm_point() {{ static $n = 0; ++$n; file_put_contents( '{ctl}.n', $n ); if ( (int) @file_get_contents( '{ctl}' ) === $n ) {{ posix_kill( getmypid(), 9 ); }} }}\n"
-    found = []
-    for name in CHANGES:
-        start = f"function wpshq_restore_{name}("
-        if start in code:
-            at = code.index("{\n", code.index(start)) + 2
-            code = code[:at] + "\tcm_point();\n" + code[at:]
-            found.append(name)
-    code = code.replace("// Asked for by its own address", cut + "// Asked for by its own address")
-    with open(file, "w") as h:
-        h.write(code)
-    port = int(s["url"].split(":")[2].split("/")[0]) + 60
+    out, ctl = {}, d + "/kill"
+    s, port = arm(root, ctl)
     server = Server(root, port)
-    with open(STATE, "w") as h:
-        json.dump({**s, "url": s["url"].replace(f":{port - 60}/", f":{port}/")}, h)
 
     def step(do, at=0):
         """One press of a button, with PHP cut off before the change number "at"; whether it was."""
@@ -326,10 +364,39 @@ def kills(d, root, every=1, first=1):
                     return False
         except Cut:
             server.again()
+            named(do, at)
             return True
 
+    # What the files that rule PHP name. PHP remembers a .user.ini, so a file one of them names has to be there at every
+    # moment, one of the old ones the whole time, and one of the new ones as soon as they count.
+    names = lambda text: set(re.findall(rb"auto_(?:prepend|append)_file[ =]+['\"]?([^'\"\s;]+)", text))
+
+    def ruled():
+        out = set()
+        for n in (".user.ini", ".htaccess"):
+            if os.path.exists(f"{root}/{n}"):
+                with open(f"{root}/{n}", "rb") as h:
+                    out |= names(h.read())
+        return out
+
+    old, seen = ruled(), set()
+    assert len(old) == 3, old
+
+    def named(do, at):
+        seen.update(ruled())
+        missing = [n.decode() for n in old | seen if not os.path.exists(n)]
+        if missing:
+            out.setdefault("wrong", []).append(["a file PHP runs is away", do, at, missing])
+
     def check(want, name, at, how):
+        named(name, at)
         now = snapshot(root)
+        waits = [n for at_, _, here in os.walk(work) if at_ != work for n in here if "." in n]
+        if waits:
+            out.setdefault("wrong", []).append(["a server could run these", name, at, waits[:5]])
+        if want is before:  # It stays until "discard".
+            for n in seen - old:
+                now[0].pop(os.path.relpath(n.decode(), root), None)
         bad = differs(now, want)
         if bad:
             bad += sorted(set("\n".join(now[2]).split("\n")) ^ set("\n".join(want[2]).split("\n")))[:6]
@@ -344,7 +411,8 @@ def kills(d, root, every=1, first=1):
     def as_loaded():
         mysql("SET sql_mode='';" + "".join(f"DROP TABLE {n}; CREATE TABLE {n} LIKE wp_loaded.{n}; INSERT INTO {n} SELECT * FROM wp_loaded.{n};" for n in loaded))
 
-    checks, runs = [0], {}
+    checks, runs, work = [0], {}, f"{root}/wp-content/wpshq-restore-{s['work']}"
+    before = None
     try:
         assert len(loaded) == 4, loaded
         before = snapshot(root)
@@ -393,7 +461,7 @@ def kills(d, root, every=1, first=1):
         server.run.send_signal(signal.SIGKILL)
         with open(STATE, "w") as h:
             json.dump(s, h)
-    out.update(runs=runs, checks=checks[0], cut_at=found, wrong=out.get("wrong", []))
+    out.update(runs=runs, checks=checks[0], wrong=out.get("wrong", []))
     return out
 
 
@@ -430,6 +498,8 @@ def main():
             out = {}
         elif what == "differs":
             out = differs(*(json.load(open(a)) for a in args))
+        elif what == "ends":
+            out = ends(args[0])
         elif what == "kills":
             out = kills(args[0], args[1], *map(int, args[2:]))
         else:

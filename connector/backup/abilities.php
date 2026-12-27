@@ -198,15 +198,20 @@ function wpshq_register_backup_abilities() {
 		__( 'Start a Backup', 'wp-sites-hq' ),
 		__( 'WP Sites HQ only. What a backup of this site holds: folders, tables, what is left out and why, and how much one request may read. Changes nothing.', 'wp-sites-hq' ),
 		array(
-			'note'  => array(
+			'note'      => array(
 				'type'        => 'string',
 				'maxLength'   => 200,
 				'description' => 'Why the backup is made, for the activity log.',
 			),
-			'since' => array(
+			'since'     => array(
 				'type'        => 'integer',
 				'minimum'     => 0,
-				'description' => 'Unix time of an older backup: also count what the site gained since, which a restore would lose.',
+				'description' => 'Unix time of an older backup: also say what the site gained since, which a restore would lose, and what stands in the way of one.',
+			),
+			'last_user' => array(
+				'type'        => 'integer',
+				'minimum'     => 0,
+				'description' => 'The highest user id of that backup.',
 			),
 		),
 		array(),
@@ -245,6 +250,8 @@ function wpshq_register_backup_abilities() {
 			),
 			'zlib'      => $yes_no,
 			'gained'    => array( 'type' => array( 'object', 'null' ) ),
+			'ties'      => array( 'type' => array( 'object', 'null' ) ),
+			'people'    => array( 'type' => 'object' ),
 		),
 		''
 	);
@@ -402,6 +409,17 @@ function wpshq_execute_backup_start( $input = array() ) {
 	} catch ( RuntimeException $e ) {
 		return wpshq_backup_database_error();
 	}
+	$site = array(
+		'prefix'   => $wpdb->base_prefix,
+		'users'    => $wpdb->users,
+		'usermeta' => $wpdb->usermeta,
+	);
+	try {
+		$ties = isset( $input['since'] ) ? wpshq_restore_ties( $wpdb->dbh, array_column( $database['tables'], 'name' ) ) : null;
+		$last = (int) wpshq_backup_query( $wpdb->dbh, 'SELECT MAX(ID) FROM ' . wpshq_backup_name( $wpdb->users ) )->fetch_row()[0];
+	} catch ( RuntimeException $e ) {
+		return wpshq_backup_database_error();
+	}
 	$roots = array();
 	foreach ( wpshq_backup_roots() as $id => $dir ) {
 		$roots[] = array(
@@ -425,14 +443,13 @@ function wpshq_execute_backup_start( $input = array() ) {
 		),
 		'left_out'  => array_merge( wpshq_backup_left_out_files(), wpshq_backup_elsewhere( $database['uploads'] ), $database['left_out'] ),
 		'zlib'      => function_exists( 'gzencode' ),
-		'gained'    => isset( $input['since'] ) ? wpshq_restore_gained(
-			$wpdb->dbh,
-			array(
-				'prefix' => $wpdb->base_prefix,
-				'users'  => $wpdb->users,
-			),
-			$input['since']
-		) : null,
+		'gained'    => isset( $input['since'] ) ? wpshq_restore_gained( $wpdb->dbh, $site, $input['since'], $input['last_user'] ?? 0 ) : null,
+		'ties'      => $ties,
+		// Who may manage the site now: a restore of this backup says who gets that back.
+		'people'    => array(
+			'last'   => $last,
+			'admins' => wpshq_restore_administrators( $wpdb->dbh, $site ),
+		),
 	);
 }
 

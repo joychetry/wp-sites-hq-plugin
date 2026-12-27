@@ -167,6 +167,22 @@ function wpshq_block_operator_only_writes( $pre, $ability_name, $input, $ability
 add_filter( 'wp_pre_execute_ability', 'wpshq_block_operator_only_writes', 15, 4 );
 
 /**
+ * While a restore can still be undone, an undo would lose what an app changes: only the WP Sites HQ app may, and it asks.
+ */
+function wpshq_block_writes_during_restore( $pre, $ability_name, $input, $ability ) {
+	if ( is_wp_error( $pre ) || ! wp_is_serving_rest_request() || ! $ability || ! empty( ( (array) $ability->get_meta_item( 'annotations' ) )['readonly'] )
+		|| ( function_exists( 'wpshq_is_operator_request' ) && wpshq_is_operator_request() ) || ! WPSHQ_Connector::restore_is_open() ) {
+		return $pre;
+	}
+	$message = __( 'A backup of this site is being restored. Changes wait until the restore is kept or undone in WP Sites HQ.', 'wp-sites-hq' );
+	if ( class_exists( 'WPSHQ_AI_Activity_Log' ) ) {
+		WPSHQ_AI_Activity_Log::mark( $ability_name, 'denied', $message );
+	}
+	return new WP_Error( 'cm_restore_open', $message, array( 'status' => 409 ) );
+}
+add_filter( 'wp_pre_execute_ability', 'wpshq_block_writes_during_restore', 16, 4 );
+
+/**
  * GET/DELETE runs carry input in the query string, which cannot express `{}`, so a
  * no-argument call arrives as null and fails "input is not of type object". Treat a
  * missing input as an empty object: a null can never pass an object schema anyway.
