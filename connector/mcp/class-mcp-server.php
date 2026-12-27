@@ -82,6 +82,25 @@ class WPSHQ_MCP_Server {
 	/** @var array Client capabilities declared in the current modern request's _meta. */
 	private static $client_caps = array();
 
+	/** @var bool Whether this HTTP request's own message has been taken on. */
+	private static $answered = false;
+
+	/** @var bool Whether the message being answered is part of a batch. */
+	private static $in_batch = false;
+
+	/** @var bool Whether another plugin's tool has run in this request. Stays set: such a tool can leave code for later. */
+	private static $plugin_tool_ran = false;
+
+	/** @var array Name and input of the ability tools/call is running. */
+	private static $asked = array();
+
+	/**
+	 * Whether an ability runs because of another plugin's tool, not because the client asked for it by name.
+	 */
+	public static function run_by_plugin_tool( $name, $input ) {
+		return self::$plugin_tool_ran && array( $name, $input ) !== self::$asked;
+	}
+
 	public static function init() {
 		add_action( 'rest_api_init', array( __CLASS__, 'register_route' ) );
 		add_filter( 'wp_pre_execute_ability', array( __CLASS__, 'enforce_scope' ), 20, 4 );
@@ -435,7 +454,18 @@ class WPSHQ_MCP_Server {
 		return true;
 	}
 
+	/**
+	 * Answers the message of this HTTP request, once: a tool can't send another with the connection's rights.
+	 */
 	public static function handle( WP_REST_Request $request ) {
+		if ( self::$answered ) {
+			return self::error( null, -32600, 'One tool cannot call another. Call it in a request of its own.' );
+		}
+		self::$answered = true;
+		return self::answer( $request );
+	}
+
+	private static function answer( WP_REST_Request $request ) {
 		$message = json_decode( $request->get_body(), true );
 
 		if ( ! is_array( $message ) ) {
@@ -443,19 +473,18 @@ class WPSHQ_MCP_Server {
 		}
 
 		// JSON-RPC batch: 2025-03-26 requires accepting one (later versions dropped batching). One level only.
-		static $in_batch = false;
-		if ( $message && wp_is_numeric_array( $message ) && ! $in_batch ) {
-			$in_batch = true;
-			$replies  = array();
+		if ( $message && wp_is_numeric_array( $message ) && ! self::$in_batch ) {
+			self::$in_batch = true;
+			$replies        = array();
 			foreach ( $message as $item ) {
 				$sub = clone $request;
 				$sub->set_body( (string) wp_json_encode( $item ) );
-				$reply = self::handle( $sub )->get_data();
+				$reply = self::answer( $sub )->get_data();
 				if ( null !== $reply ) {
 					$replies[] = $reply;
 				}
 			}
-			$in_batch = false;
+			self::$in_batch = false;
 			return $replies ? new WP_REST_Response( $replies ) : new WP_REST_Response( null, 202 );
 		}
 
@@ -834,6 +863,8 @@ class WPSHQ_MCP_Server {
 		// WP < 7.1 never fires wp_pre_execute_ability, where enforce_scope normally runs (and gets logged).
 		$output = WPSHQ_MCP_Approvals::supported() ? null : self::enforce_scope( null, $name, $input, $ability );
 		if ( ! is_wp_error( $output ) ) {
+			self::$asked           = array( $name, $input );
+			self::$plugin_tool_ran = self::$plugin_tool_ran || $external;
 			try {
 				$output = $ability->execute( $input );
 			} catch ( Throwable $e ) {
@@ -841,6 +872,7 @@ class WPSHQ_MCP_Server {
 				error_log( sprintf( 'Classic Monks MCP: %s threw %s: %s in %s:%d', $name, get_class( $e ), $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 				$output = new WP_Error( 'cm_mcp_tool_exception', __( 'The tool failed with an internal error. Details are in the site\'s PHP error log.', 'wp-sites-hq' ) );
 			}
+			self::$asked = array();
 		}
 
 		if ( is_wp_error( $output ) && 'cm_approval_required' === $output->get_error_code() && self::$modern && isset( self::$client_caps['elicitation']['url'] ) ) {

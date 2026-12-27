@@ -29,6 +29,7 @@ Against another site, set `CM_SITE` (URL), `CM_SITE_ROOT` (WordPress root) and `
 | `smoke.sh` | Endpoint basics, credential confinement (REST, XML-RPC), `X-CM-Authorization` fallback. |
 | `protocol.sh` | MCP 2026-07-28 and legacy versions, URL elicitation for approvals, JSON-RPC batches. |
 | `approvals.sh`, `pending-approvals.sh` | Approval gate, drift, trusted connections, approve-similar, always-ask tools, `list-pending-approvals`. |
+| `plugin-tools.sh` | Tools of other plugins: what one runs, now or later in the request, asks for approval with the app's own sign-in too, and gets no app-only tools; one MCP message per request. Direct calls of the app, batches, approved retries, trusted connections and a host plugin's tools work as before. Checks that start with NEW fail before connector 1.0.8. Adds its test tools through a mu-plugin and removes them. |
 | `trust.sh` | Scopes, the activity log and redaction, the error contract. |
 | `site.sh`, `updates.sh`, `snapshot.sh` | Tool groups, plugin/theme/core tools, `list-updates`, `update-translations`, `get-site-snapshot`. |
 | `wrappers.sh`, `wrappers2.sh`, `content.sh` | Comments, terms, media, posts and any post type, capabilities. |

@@ -142,14 +142,14 @@ add_filter( 'wp_ability_execute_result', 'wpshq_ability_error_status', 1000, 2 )
 
 /**
  * Operator-only writes run for the WP Sites HQ app's operator grant only. Over MCP other connections never
- * see them; this also closes core's ability REST routes (plain app passwords). Reads stay open there.
+ * see them; this also closes core's ability REST routes (plain app passwords) and other plugins' tools. Reads stay open.
  */
 function wpshq_block_operator_only_writes( $pre, $ability_name, $input, $ability ) {
 	if ( is_wp_error( $pre ) || ! wp_is_serving_rest_request() || ! $ability || ! $ability->get_meta_item( 'cm_operator_only' ) ) {
 		return $pre;
 	}
 	$annotations = (array) $ability->get_meta_item( 'annotations' );
-	if ( ! empty( $annotations['readonly'] ) || ( function_exists( 'wpshq_is_operator_request' ) && wpshq_is_operator_request() ) ) {
+	if ( ! empty( $annotations['readonly'] ) || ( function_exists( 'wpshq_is_operator_request' ) && wpshq_is_operator_request() && ! WPSHQ_MCP_Server::run_by_plugin_tool( $ability_name, $input ) ) ) {
 		return $pre;
 	}
 	$message = __( 'Only the WP Sites HQ app can use this tool.', 'wp-sites-hq' );
