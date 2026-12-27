@@ -100,6 +100,49 @@ old files after an update that worked.
   a timeout. Only a PHP process killed from outside leaves it on, until
   WordPress ignores it after 10 minutes.
 
+## Backup tools
+
+New in 1.2.0, in `connector/backup/`. `backup-start`, `backup-list-files`,
+`backup-read-files` and `backup-read-rows` read a site for the WP Sites HQ app.
+They hand out `wp-config.php` and every row, so read this before changing them.
+
+- **Who.** Only `wpshq_backup_allowed( $tool )`: the app's own sign-in, calling
+  this very tool by name (`WPSHQ_MCP_Server::called_tool()`, so not through
+  another ability or a plugin's code), as a user with `manage_options`, or
+  `manage_network` on a network. The permission callback and the execute
+  function both ask it. On a network's other sites they answer with the address
+  of the main site. They are not in core's REST API.
+- **`readonly` stays false,** although they only read: WP Sites HQ 0.7.0 runs
+  tools a site marks read-only with its own sign-in when an AI agent asks.
+- **Nothing is written.** No archive, temporary file, transient or option.
+  `backup-start` is one row in the activity log, the other three none.
+- **Limits.** `limits.chunk` is the most bytes (before compression) one answer
+  holds: 4 MB, or an eighth of the free memory, at least 64 KB. A request stops
+  taking on work after half of `max_execution_time`, at most 20 seconds. What
+  did not fit is missing from the answer or shorter than asked: ask again.
+- **Files.** Paths are relative to a root from `backup-start`. A file is read
+  only if its real path is exactly root + path, checked again once it is open.
+  Names that are not UTF-8 travel as `b64:<base64>`. Links are named in
+  `problems` and never followed. `wpshq_backup_left_out()` is the one place
+  that decides what is left out, for the list and for reading.
+- **Rows.** SQL, one `INSERT` per line, to be loaded in a session set up as
+  `database.session` says. One answer is one read-only snapshot; two answers are
+  two moments. Pages follow the primary key or a unique key without NULL;
+  tables without one are counted through (`o:<n>`), which gets slower with
+  size and can miss or repeat rows that move meanwhile.
+- **Errors in a part.** Files: `not_allowed`, `missing`, `unreadable`. Tables:
+  `not_allowed`, `missing`, `changed`, `unreadable`, `bad_position`,
+  `row_too_large`. They never stop the rest of the answer.
+- **Needs** `$wpdb->dbh` to be `mysqli` on MySQL or MariaDB.
+
+Three meta keys any ability can use:
+
+| Meta | Effect |
+|---|---|
+| `cm_list_if` | A callback; `tools/list` leaves the tool out when it returns false. Calling it is not affected: that is the permission callback's job |
+| `cm_structured_only` | The answer is only in `structuredContent`; `content` is empty, so big data is not sent twice |
+| `cm_quiet` | No activity log row when the app itself calls it. Everybody else's tries are logged |
+
 ## Renaming again
 
 `bin/connector-prefix.php` did the rename with PHP's tokenizer: it changes

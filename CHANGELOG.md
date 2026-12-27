@@ -5,6 +5,18 @@ connector library in `connector/` has its own version, named in each entry.
 
 ## Unreleased
 
+- Connector 1.2.0: the site can hand its files and database to the WP Sites HQ
+  app for a backup, a few megabytes at a time. Nothing is packed or stored on
+  the server, and reading changes nothing on the site. There is no backup
+  screen in the app yet; this is the part the site needs for it.
+- Only the WP Sites HQ app can do this, signed in by an administrator (on a
+  network: a network administrator, from the main site). AI apps, other
+  connections and Application Passwords are refused and don't see these tools.
+  Each backup is one line in the activity log.
+- Caches, logs, other plugins' backups, a second WordPress in a subfolder and
+  the sign-ins of connected apps are left out, and the backup says so.
+- Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
+  backed up this way, and are told so.
 - Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in
   safe mode, it now also loads the pages you choose, such as your shop or
   contact page, and the part of WordPress other apps talk to. If the update
