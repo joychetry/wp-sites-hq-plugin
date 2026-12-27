@@ -415,9 +415,11 @@ def kills(d, root, every=1, first=1):
     before = None
     try:
         assert len(loaded) == 4, loaded
+        mysql("DELETE FROM wp_usermeta WHERE meta_key = 'session_tokens'")  # An undo signs everybody out.
         before = snapshot(root)
         as_loaded()
         step("switch")
+        named("switch", 0)
         after = snapshot(root)
         assert differs(before, after), "the switch changed nothing"
         out["changed"] = len(differs(before, after))

@@ -216,9 +216,9 @@ old() { sed -i 's/^const WPSHQ_RESTORE_EXPIRES = .*/const WPSHQ_RESTORE_EXPIRES 
 left() { echo "$(there "$(file)") $(there "$(work)") $(sql 'SHOW TABLES' | grep -c wpshq)"; }
 rs begin >/dev/null; ask '{"do":"look"}' >/dev/null; wpe 'wpshq_restore_prune();' >/dev/null; check 'one that still has time is left alone' "$(left)" 'there there 1'
 old; check 'never switched: all of it goes' "$(left)" 'gone gone 0'
-rs begin >/dev/null; rs plan "$(line file new.txt)" >/dev/null; old; check 'switched: it stays, what it replaced goes' "$(left) $(cat "$SITE_ROOT/new.txt")" 'gone gone 0 EVIL'; rm "${SITE_ROOT:?}/new.txt"
+rs begin >/dev/null; rs plan "$(line file new.txt)" >/dev/null; ask '{"do":"good","is":true}' >/dev/null; old; check 'switched and found well: it stays, what it replaced goes' "$(left) $(cat "$SITE_ROOT/new.txt")" 'gone gone 0 EVIL'; rm "${SITE_ROOT:?}/new.txt"
 rs begin >/dev/null; rs plan "$(line file new.txt)" >/dev/null; printf F | dd of="$(work)/journal" conv=notrunc status=none; old
-check 'half switched: only the door goes' "$(left | cut -d' ' -f1,2)" 'gone there'
+check 'half switched: nothing goes' "$(left | cut -d' ' -f1,2)" 'there there'
 check 'the app opens a new one and puts everything back' "$(rs begin "$(door work)" | jq -r .work_ready) $(rs undo) $(there "$SITE_ROOT/new.txt")" 'true {"done": true} gone'
 check 'uninstalling takes it along' "$(wpe 'wpshq_restore_prune( true );'; left)" 'gone gone 0'
 check 'the maintenance page is not left behind' "$(there "$SITE_ROOT/.maintenance")" gone

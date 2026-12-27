@@ -50,7 +50,7 @@ sql "UPDATE wp_cm_ai_log SET status = 'used' WHERE ability = 'classic-monks/x'"
 NEW=$(connect admin admin 'New agent' -d scope=read -d 'toolsets[]=site')
 bk call backup-start '{}' >/dev/null; curl -s "$SITE/" >/dev/null; snap damaged
 check 'the site is really damaged' "$(differs original damaged | wc -w)" '!0'
-check 'what the site gained is counted before anything is sent' "$(bcallt backup-start "{\"since\":$SINCE}" | jq -c .gained)" '{"posts":2,"comments":1,"orders":0,"users":1}'
+check 'what the site gained is counted before anything is sent' "$(bcallt backup-start "{\"since\":$SINCE}" | jq -c .gained)" '{"posts":2,"media":0,"comments":1,"orders":0,"users":1,"admins":[]}'
 rs begin >/dev/null; LOOK=$(ask '{"do":"look"}')
 check 'look says what the server is like' "$(jq -c '[.rename, .not_writable, .other_disk, .updating, .url, (.free > 1000), (.php | length > 2)]' <<<"$LOOK")" "[true,[],[],false,\"$SITE\",true,true]"
 SENT=$(rs send "$WORK/b"); echo "sent: $SENT"
@@ -59,7 +59,7 @@ check 'the site is switched' "$(rs switch)" '{"done": true}'
 check 'the caches are to be cleared' "$(ls "$CONTENT/wpshq-restore-done.php" | wc -l) $(ls "$SITE_ROOT/.maintenance" 2>/dev/null)" '1 '
 snap restored
 # Of the database only what belongs to connections differs from the day of the backup.
-check 'every file, folder and row is as on the day of the backup' "$(differs original restored)" 'wp_cm_ai_log wp_cm_mcp_oauth_tokens wp_options wp_usermeta structure: wp_cm_mcp_oauth_tokens'
+check 'every file, folder and row is as on the day of the backup, but for what PHP may still ask for' "$(differs original restored)" 'cm-new-waf.php wp-content/cm-waf-log wp-content/cm-waf-log/run.php wp_cm_ai_log wp_cm_mcp_oauth_tokens wp_options wp_usermeta structure: wp_cm_mcp_oauth_tokens'
 HOME_PAGE=$(curl -s "$SITE/")
 check 'the first visit sees the restored site, whatever the object cache kept' "$HOME_PAGE" '~<title>WP Sites HQ CI</title>'
 check 'and the note about it is gone' "$(ls "$CONTENT/wpshq-restore-done.php" 2>/dev/null)" ''
@@ -77,14 +77,14 @@ check 'an MCP password ended since stays ended' "$(code -u "admin:$OLD_PASS" -H 
 check "one of an administrator who is an editor now gains nothing" "$(works "$(token "$DEMOTED")")" refused
 check 'a used approval is not there again, nor an allowance' "$(sql "$APPROVED") $(sql "SELECT COUNT(*) FROM wp_options WHERE option_name LIKE 'cm\\_ai\\_similar\\_%'")" 'expired 0'
 wpe "wp_insert_comment(['comment_post_ID' => get_option('cm_rs_post'), 'comment_content' => 'since the switch']);" >/dev/null
-check 'rows written since the switch are named before an undo' "$(ask '{"do":"state"}' | jq -c '[.phase, .gained]')" '["S",{"posts":0,"comments":1,"orders":0,"users":0}]'
+check 'rows written since the switch are named before an undo' "$(ask '{"do":"state"}' | jq -c '[.phase, .gained]')" '["S",{"posts":0,"media":0,"comments":1,"orders":0,"users":0,"admins":[]}]'
 check 'the state is no secret but the restore can not start twice' "$(rs begin)" '~cm_restore_open'
 
 # --- Undo
 wpe "WPSHQ_MCP_OAuth::revoke_family('$(family "$KEPT")');" >/dev/null
 check 'it is undone' "$(rs undo)" '{"done": true}'
 snap undone
-check 'everything is what it was before the switch, but for the connections' "$(differs loaded undone)" 'wp_cm_mcp_oauth_tokens wp_usermeta structure: wp_cm_mcp_oauth_tokens'
+check 'everything is what it was before the switch, but for the connections and what PHP may still ask for' "$(differs loaded undone)" 'cm-waf.php wp_cm_mcp_oauth_tokens wp_usermeta structure: wp_cm_mcp_oauth_tokens'
 curl -s "$SITE/" >"$WORK/home"; check 'the first visit sees that' "$(cat "$WORK/home")" '~<title>Hacked</title>'
 check "the app's own sign-in goes on again" "$(works "$BK_TOKEN")" works
 check 'and an agent ended after the switch stays ended' "$(works "$(token "$KEPT")")" refused
@@ -103,8 +103,8 @@ snap kept
 rs_damage
 rs begin >/dev/null; rs send "$WORK/b" files >/dev/null; snap loaded; rs switch >/dev/null; snap files
 check 'only files: no table changes' "$(differs loaded files | tr ' ' '\n' | grep '^wp_\|^structure')" ''
-check 'and all files are back' "$(differs original files | tr ' ' '\n' | grep -v '^wp_\|^structure\|,$')" ''
-rs undo >/dev/null; snap undone; check 'and undone' "$(differs loaded undone)" ''; rs discard >/dev/null
+check 'and all files are back' "$(differs original files | tr ' ' '\n' | grep -v '^wp_\|^structure\|,$')" $'cm-new-waf.php\nwp-content/cm-waf-log\nwp-content/cm-waf-log/run.php'
+rs undo >/dev/null; rs discard >/dev/null; snap undone; check 'and undone' "$(differs loaded undone)" ''
 rs begin >/dev/null; rs send "$WORK/b" database >/dev/null; snap loaded; rs switch >/dev/null; snap database
 check 'only the database: no file changes' "$(differs loaded database | tr ' ' '\n' | grep '/\|\.php')" ''
 check 'and the rows are back' "$(wpe 'echo get_option("cm_rs");')" before
