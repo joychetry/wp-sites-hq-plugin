@@ -136,7 +136,7 @@ They hand out `wp-config.php` and every row, so read this before changing them.
   checks that it is there, and opens the bare name; once open, the file has to
   be the one at that path. So a folder swapped for a link meanwhile can't lead
   out. This needs `chdir()` and `getcwd()`: where a host turns them off, all
-  four tools answer `cm_backup_chdir`. In a PHP built for threads they don't
+  of these tools answer `cm_backup_chdir`. In a PHP built for threads they don't
   change the real folder, and only the check of the path remains.
 - **Lists.** `files` with size, `mtime`, `ctime` and mode; `folders` with mode,
   each after what is in it, empty ones too; `time`, the server's clock. `next`
@@ -172,6 +172,73 @@ They hand out `wp-config.php` and every row, so read this before changing them.
   `row_too_large`, `line_break_in_name`, `timeout`. They never stop the rest of
   the answer. A table named twice in one request is refused (`cm_backup_twice`).
 - **Needs** `$wpdb->dbh` to be `mysqli` on MySQL or MariaDB.
+- **`since`** (Unix time, optional) makes `backup-start` also answer `gained`:
+  how many posts, comments, orders and users came or changed since then. A
+  restore of a backup from that moment loses them.
+
+## Restoring
+
+`restore-begin` (`connector/backup/begin.php`) is refused to everybody the
+backup tools are refused to, by the same code. It copies
+`connector/backup/restore.php` to `wpshq-restore-<32 hex>.php` in the WordPress
+folder, with the SHA-256 of the app's secret and an end time at most 24 hours
+away, and makes the working folder `wp-content/wpshq-restore-<32 hex>/`. The
+file works without WordPress, because the site's own code is what gets replaced.
+The copy in the plugin has no secret and answers 404.
+
+- **The door.** `POST` with the secret in `X-WPSHQ-Restore`, JSON both ways.
+  Everything else gets an empty 404: another method, a wrong secret, plain http
+  (but for local addresses). After 20 wrong secrets, and after its end time, the
+  file deletes itself. `restore-begin` with the same `work` makes a new one that
+  goes on where the last one was. One request at a time: a second one is
+  answered `busy`.
+- **`do`** is one of these, and each can be asked again after a lost answer:
+  `look` (can it be done here), `compare` (which files are already the same),
+  `put` (pieces of files and of the plan), `rows` (tables), `switch`, `settle`
+  (ends the maintenance page), `undo`, `keep`, `discard`, `state`. What a time
+  limit cut short answers `done: false`: ask again.
+- **Until `switch` nothing of the site changes.** Files wait in the working
+  folder as `<line of the plan>.part`, tables as `wpshqn_<8 hex>_<n>`.
+- **The plan.** `tables`: `[{"name": "wp_posts"}, {"name": "wp_new", "gone":
+  true}]`, sent before any rows. `files`: one JSON object per line. `k` is
+  `file`, `dir` (made if it isn't there), `swap` (a folder that replaces what is
+  there with everything in it) or `gone`; `r` and `p` name it as the lists do;
+  `s`, `m` and `o` are size, time and mode. A folder comes before what is in it.
+  The rules for paths are those of the reading tools.
+- **Rows** are the lines of `backup-read-rows`, in segments cut at line feeds. A
+  line is taken apart to the last value: only an `INSERT` of plain values into
+  its own table runs. `structure` has to be one plain `CREATE TABLE`, `session`
+  exactly `database.session`. A segment and its number are one transaction; a
+  table whose engine has none begins again after a stop. `count` closes a table.
+- **The switch** first looks at every line of the plan. Then the maintenance
+  page goes up, all tables are renamed in one statement and each file with
+  `rename()`: what is there to `.old` (tables: `wpshqo_`), what comes in to its
+  place. Nothing is deleted or copied. `journal` holds the phase and one byte
+  per line, so after a stop `switch` goes on and `undo` goes back, from any
+  moment and as often as you like. `undo` is the same steps backwards.
+- **Phases** in `state`: `0` nothing switched, `F` on the way, `S` switched, `R`
+  on the way back, `U` back, `K` and `X` cleaning up after `keep` and `discard`.
+- **Connections of apps** come from the site as it is, not from the backup: one
+  that was ended since stays ended, one that is in use goes on with the rights it
+  has now. If the restore gives its user back a role with more rights, the
+  connection is left out; the app's own stays. Approvals that wait or were given,
+  allowances and links to sign in end.
+- **Foreign keys** keep their names only on MariaDB 12.1 and later. Elsewhere a
+  name can be used once in a database, and both tables are there, so the server
+  gives new ones.
+- **The first request after a switch** clears the object cache
+  (`wpshq-restore-done.php`).
+- **A restore nobody ends:** the daily event `wpshq_restore_prune` removes one
+  that was never switched and keeps one that was. Half switched, only the door
+  goes. Uninstalling the plugin does the same at once.
+- **Errors:** `{"error", "at", "number"}`; `at` is the file or table. `busy`,
+  `gone`, `unknown`, `bad_request`, `broken_piece`, `bad_position`,
+  `missing_part`, `not_allowed`, `not_writable`, `disk_full`, `other_disk`,
+  `other_config` (a `wp-config.php` of another database), `updating`,
+  `switched`, `not_switched`, `ended`, `in_use`, `cant_rename`, `no_database`,
+  `database`, `unknown_session`, `unknown_collation`, `unknown_charset`,
+  `unknown_engine`, `row_format`, `row_count`, `row_too_large`, `internal`.
+- **Not on a network** of sites (`cm_restore_network`).
 
 Three meta keys any ability can use:
 

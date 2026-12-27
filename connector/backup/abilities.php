@@ -198,10 +198,15 @@ function wpshq_register_backup_abilities() {
 		__( 'Start a Backup', 'wp-sites-hq' ),
 		__( 'WP Sites HQ only. What a backup of this site holds: folders, tables, what is left out and why, and how much one request may read. Changes nothing.', 'wp-sites-hq' ),
 		array(
-			'note' => array(
+			'note'  => array(
 				'type'        => 'string',
 				'maxLength'   => 200,
 				'description' => 'Why the backup is made, for the activity log.',
+			),
+			'since' => array(
+				'type'        => 'integer',
+				'minimum'     => 0,
+				'description' => 'Unix time of an older backup: also count what the site gained since, which a restore would lose.',
 			),
 		),
 		array(),
@@ -239,6 +244,7 @@ function wpshq_register_backup_abilities() {
 				)
 			),
 			'zlib'      => $yes_no,
+			'gained'    => array( 'type' => array( 'object', 'null' ) ),
 		),
 		''
 	);
@@ -419,6 +425,14 @@ function wpshq_execute_backup_start( $input = array() ) {
 		),
 		'left_out'  => array_merge( wpshq_backup_left_out_files(), wpshq_backup_elsewhere( $database['uploads'] ), $database['left_out'] ),
 		'zlib'      => function_exists( 'gzencode' ),
+		'gained'    => isset( $input['since'] ) ? wpshq_restore_gained(
+			$wpdb->dbh,
+			array(
+				'prefix' => $wpdb->base_prefix,
+				'users'  => $wpdb->users,
+			),
+			$input['since']
+		) : null,
 	);
 }
 

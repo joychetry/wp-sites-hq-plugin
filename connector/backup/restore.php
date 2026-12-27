@@ -20,6 +20,7 @@
 // phpcs:disable WordPress.PHP.NoSilencedErrors -- files change under a running site; every result is checked
 // phpcs:disable WordPress.DB.RestrictedFunctions, WordPress.DB.RestrictedClasses -- no $wpdb here
 // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- codes for the app, sent as JSON
+// phpcs:disable Universal.Files.SeparateFunctionsFromOO -- one file that includes nothing
 
 // Filled in by restore-begin. Without them this file answers nothing.
 const WPSHQ_RESTORE_SECRET  = ''; // SHA-256 of the secret.
@@ -309,17 +310,20 @@ final class WPSHQ_Restore_Stop extends Exception {
 
 /**
  * Answers one request.
+ *
+ * @param string $known SHA-256 of the secret; '' in the plugin's own copy.
+ * @param int    $ends  When this file is to go.
  */
-function wpshq_restore_door() {
+function wpshq_restore_door( $known, $ends ) {
 	error_reporting( 0 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions, WordPress.PHP.DevelopmentFunctions -- a warning would show paths
 	ini_set( 'display_errors', '0' ); // phpcs:ignore WordPress.PHP.IniSet -- as above
 	ignore_user_abort( true ); // A step finishes even if the app goes away.
 	header( 'Cache-Control: no-store' );
 	header_remove( 'X-Powered-By' );
-	if ( '' === WPSHQ_RESTORE_SECRET ) {
+	if ( '' === $known ) {
 		wpshq_restore_no();
 	}
-	if ( time() >= WPSHQ_RESTORE_EXPIRES ) {
+	if ( time() >= $ends ) {
 		unlink( __FILE__ );
 		wpshq_restore_no();
 	}
@@ -328,7 +332,7 @@ function wpshq_restore_door() {
 		wpshq_restore_no();
 	}
 	$site = wpshq_restore_site( WPSHQ_RESTORE_WORK );
-	if ( ! hash_equals( WPSHQ_RESTORE_SECRET, hash( 'sha256', $secret ) ) ) {
+	if ( ! hash_equals( $known, hash( 'sha256', $secret ) ) ) {
 		// A try that can't be counted counts as the last one.
 		$tries = WPSHQ_RESTORE_WORK . '/tries';
 		if ( ! wpshq_backup_is_real( WPSHQ_RESTORE_WORK ) || ! file_put_contents( $tries, '.', FILE_APPEND | LOCK_EX ) || strlen( (string) file_get_contents( $tries ) ) >= WPSHQ_RESTORE_TRIES ) {
@@ -503,7 +507,7 @@ function wpshq_restore_db( &$c ) {
 		throw new WPSHQ_Restore_Stop( 'no_database' );
 	}
 	mysqli_report( MYSQLI_REPORT_OFF );
-	$db = mysqli_init();
+	$db                           = mysqli_init();
 	list( $host, $port, $socket ) = wpshq_restore_host( $login['DB_HOST'] );
 	if ( ! $db || ! @$db->real_connect( $host, $login['DB_USER'], $login['DB_PASSWORD'], $login['DB_NAME'], $port, $socket, (int) ( $login['flags'] ?? 0 ) ) ) {
 		throw new WPSHQ_Restore_Stop( 'no_database', '', mysqli_connect_errno() );
@@ -626,9 +630,9 @@ function wpshq_restore_target( $c, $root, $path ) {
 	$parts = explode( '/', $rel );
 	$at    = $dir;
 	foreach ( $parts as $i => $part ) {
-		$at   .= '/' . $part;
-		$last  = count( $parts ) - 1 === $i;
-		$why   = wpshq_backup_left_out( $at, true, $c['site']['places'] );
+		$at  .= '/' . $part;
+		$last = count( $parts ) - 1 === $i;
+		$why  = wpshq_backup_left_out( $at, true, $c['site']['places'] );
 		// A second WordPress is where the app decides: it may be one, or a file somebody left to hide a folder.
 		if ( ( '' !== $why && 'other_site' !== $why ) || ( $last && '' !== wpshq_backup_left_out( $at, false, $c['site']['places'] ) ) ) {
 			return null;
@@ -774,14 +778,21 @@ function wpshq_restore_put( $c, $input ) {
 	$done = 0;
 	foreach ( (array) ( $input['items'] ?? array() ) as $item ) {
 		$id = $item['id'] ?? null;
-		if ( ! is_int( $id ) && ( ! is_string( $id ) || ! preg_match( '/^(files|tables|s\d{1,9})$/D', $id ) ) || ( is_int( $id ) && $id < 1 ) ) {
+		if ( is_int( $id ) ? $id < 1 : ! is_string( $id ) || ! preg_match( '/^(files|tables|s\d{1,9})$/D', $id ) ) {
 			throw new WPSHQ_Restore_Stop( 'bad_request' );
 		}
 		$bytes = wpshq_restore_unpack( $item );
 		if ( null === $bytes ) {
 			throw new WPSHQ_Restore_Stop( 'broken_piece', (string) $id );
 		}
-		$full  = wpshq_restore_kept( $c, $id, 'part' );
+		// What was checked for the switch may be another file now.
+		if ( is_file( $c['work'] . '/journal' ) && ! unlink( $c['work'] . '/journal' ) ) {
+			throw new WPSHQ_Restore_Stop( 'not_writable' );
+		}
+		$full = wpshq_restore_kept( $c, $id, 'part' );
+		if ( is_dir( $full ) ) {
+			rmdir( $full ); // Made for another plan.
+		}
 		$error = wpshq_backup_in(
 			$c['work'],
 			function () use ( $full, $item, $bytes ) {
@@ -947,9 +958,13 @@ function wpshq_restore_rows( $c, $input ) {
 			1115 => 'unknown_charset',
 			1273 => 'unknown_collation',
 			1286 => 'unknown_engine',
+			1031 => 'row_format',
 			1118 => 'row_format',
 			1478 => 'row_format',
 		);
+		if ( 1005 === $e->getCode() && str_contains( $db->error, 'errno: 140' ) ) {
+			$codes[1005] = 'row_format'; // MariaDB's "wrong create options"
+		}
 		throw new WPSHQ_Restore_Stop( $codes[ $e->getCode() ] ?? wpshq_restore_database_error( $e->getCode() ), $tables[ $i ]['name'], $e->getCode() );
 	} catch ( WPSHQ_Restore_Stop $e ) {
 		$e->at = $tables[ $i ]['name'];
@@ -1111,8 +1126,8 @@ function wpshq_restore_is_insert( $line, $head ) {
 }
 
 /**
- * The CREATE TABLE of a backup for the new name. Foreign keys lose their names, which only one table in a database can have,
- * and point to the new tables; the switch renames both ends.
+ * The CREATE TABLE of a backup for the new name. Foreign keys lose their names where only one table in a database can
+ * have them, and point to the new tables; the switch renames both ends.
  *
  * @param array  $c      Context.
  * @param mysqli $db     Connection.
@@ -1134,14 +1149,16 @@ function wpshq_restore_structure( $c, $db, $sql, $tables, $i ) {
 		throw new WPSHQ_Restore_Stop( 'not_allowed' );
 	}
 	$parts[1] = wpshq_restore_table( $c, 'n', $i );
-	// A name for a check has to be the only one in the database on MySQL.
-	$checks = false === stripos( (string) $db->server_info, 'mariadb' ) ? '|CHECK' : '';
-	$names  = array();
+	// Where names have to be the only ones in a database: of foreign keys, on MySQL of checks too. MariaDB has them by table since 12.1.
+	$maria    = preg_match( '/(\d+\.\d+)\.\d+-mariadb/i', (string) $db->server_info, $version );
+	$by_table = $maria && version_compare( $version[1], '12.1', '>=' );
+	$checks   = $maria ? '' : '|CHECK';
+	$names    = array();
 	foreach ( $tables as $n => $table ) {
 		$names[ wpshq_backup_name( $table['name'] ) ] = wpshq_restore_table( $c, 'n', $n );
 	}
 	foreach ( $parts as $n => $part ) {
-		if ( preg_match( '/\bCONSTRAINT $/D', $part ) && preg_match( '/^ (?:FOREIGN KEY' . $checks . ')\b/', $parts[ $n + 2 ] ?? '' ) ) {
+		if ( ! $by_table && preg_match( '/\bCONSTRAINT $/D', $part ) && preg_match( '/^ (?:FOREIGN KEY' . $checks . ')\b/', $parts[ $n + 2 ] ?? '' ) ) {
 			$parts[ $n ]     = substr( $part, 0, -strlen( 'CONSTRAINT ' ) );
 			$parts[ $n + 1 ] = '';
 		} elseif ( preg_match( '/\bREFERENCES $/D', $part ) && ! str_starts_with( $parts[ $n + 2 ] ?? '', '.' ) ) {
@@ -1214,19 +1231,772 @@ function wpshq_restore_gained( $db, $site, $since ) {
 	);
 }
 
-function wpshq_restore_switch( $c ) {
-	throw new WPSHQ_Restore_Stop( 'not_yet' );
-}
-function wpshq_restore_settle( $c ) {
-	throw new WPSHQ_Restore_Stop( 'not_yet' );
-}
-function wpshq_restore_undo( $c ) {
-	throw new WPSHQ_Restore_Stop( 'not_yet' );
-}
-function wpshq_restore_maintenance( $c, $on ) {
-}
+/**
+ * Notes where the switch is, before anything else happens. A table and a file already renamed are found by looking.
+ *
+ * @param array  $c     Context.
+ * @param string $phase See wpshq_restore_journal().
+ * @throws WPSHQ_Restore_Stop When it can't be written.
+ */
 function wpshq_restore_phase( $c, $phase ) {
-	file_put_contents( $c['work'] . '/journal', $phase );
+	$journal = wpshq_restore_journal( $c );
+	$since   = 'S' === $phase && 'S' !== $journal['phase'] ? time() : $journal['since'];
+	$file    = fopen( $c['work'] . '/journal', 'cb' );
+	$line    = $phase . sprintf( '%012d', $since ) . "  \n";
+	if ( ! $file || strlen( $line ) !== fwrite( $file, $line ) || ! fsync( $file ) ) {
+		throw new WPSHQ_Restore_Stop( 'not_writable' );
+	}
+	fclose( $file );
+}
+
+/**
+ * Notes a line of the plan: "b" begun, "d" done, "r" begun backwards, "u" undone. One byte in a file that is already as
+ * long as it gets, so a full disk can't stop a switch half way.
+ *
+ * @param array  $c      Context.
+ * @param int    $n      Line, from 1.
+ * @param string $letter Letter.
+ * @throws WPSHQ_Restore_Stop When it can't be written.
+ */
+function wpshq_restore_mark( $c, $n, $letter ) {
+	$file = fopen( $c['work'] . '/journal', 'r+b' );
+	if ( ! $file || 0 !== fseek( $file, WPSHQ_RESTORE_HEAD + $n - 1 ) || 1 !== fwrite( $file, $letter ) || ! fflush( $file ) ) {
+		throw new WPSHQ_Restore_Stop( 'not_writable' );
+	}
+	fclose( $file );
+}
+
+/**
+ * WordPress' own maintenance page, which WordPress drops by itself after ten minutes. Only a page of this restore is removed.
+ *
+ * @param array $c  Context.
+ * @param bool  $on On, or off.
+ * @throws WPSHQ_Restore_Stop When it can't be shown.
+ */
+function wpshq_restore_maintenance( $c, $on ) {
+	$file = $c['site']['roots']['wordpress'] . '/.maintenance';
+	$ours = basename( $c['work'] );
+	if ( $on ) {
+		if ( false === file_put_contents( $file, '<?php $upgrading = ' . time() . '; // ' . $ours . "\n", LOCK_EX ) ) {
+			throw new WPSHQ_Restore_Stop( 'not_writable' );
+		}
+	} elseif ( str_contains( (string) @file_get_contents( $file ), $ours ) ) {
+		unlink( $file );
+	}
+	if ( function_exists( 'opcache_invalidate' ) ) {
+		@opcache_invalidate( $file, true );
+	}
+}
+
+/**
+ * Renames a file, folder or link between its place in the site and the working folder. Both are on one disk.
+ *
+ * @param array  $target From wpshq_restore_target().
+ * @param string $kept   Path in the working folder.
+ * @param bool   $out    Out of the site, or into it.
+ * @throws WPSHQ_Restore_Stop When it doesn't work, or the place is no longer the one that was checked.
+ */
+function wpshq_restore_rename( $target, $kept, $out ) {
+	$done = wpshq_backup_in(
+		$target['dir'],
+		function () use ( $target, $kept, $out ) {
+			return $out ? @rename( $target['name'], $kept ) : @rename( $kept, $target['name'] );
+		}
+	);
+	if ( true !== $done ) {
+		throw new WPSHQ_Restore_Stop( 'cant_rename', wpshq_backup_path_out( $target['rel'] ) );
+	}
+}
+
+/**
+ * Makes a folder of the site that somebody removed after the plan was made.
+ *
+ * @param string $root Root (real path).
+ * @param string $dir  Folder below it.
+ */
+function wpshq_restore_make_folder( $root, $dir ) {
+	if ( $dir === $root || 'dir' === wpshq_restore_kind( $dir ) ) {
+		return;
+	}
+	$up = dirname( $dir );
+	wpshq_restore_make_folder( $root, $up );
+	wpshq_backup_in(
+		$up,
+		function () use ( $dir, $up ) {
+			return @mkdir( './' . substr( $dir, strlen( $up ) + 1 ), 0755 );
+		}
+	);
+}
+
+/**
+ * Runs a statement that changes what the site or its replacement holds.
+ *
+ * @param mysqli $db  Connection.
+ * @param string $sql Statement.
+ */
+function wpshq_restore_change( $db, $sql ) {
+	wpshq_backup_query( $db, $sql );
+}
+
+/**
+ * What is at a path, never what a link leads to.
+ *
+ * @param string $path Path.
+ * @return string See wpshq_backup_kind().
+ */
+function wpshq_restore_kind( $path ) {
+	clearstatcache( true );
+	return wpshq_backup_kind( @lstat( $path ) );
+}
+
+/**
+ * One line of the plan.
+ *
+ * @param array  $c    Context.
+ * @param string $line JSON: k (file, dir, swap: a folder that replaces whatever is there, gone), r, p, s, m, o.
+ * @return array The target and the line's own fields.
+ * @throws WPSHQ_Restore_Stop When it names something no backup holds.
+ */
+function wpshq_restore_line( $c, $line ) {
+	$plan   = json_decode( $line, true );
+	$target = is_array( $plan ) && in_array( $plan['k'] ?? '', array( 'file', 'dir', 'swap', 'gone' ), true ) ? wpshq_restore_target( $c, $plan['r'] ?? null, $plan['p'] ?? null ) : null;
+	// Neither a folder the restore itself stands in, nor a name no disk takes.
+	foreach ( null === $target || 'dir' === $plan['k'] ? array() : array_merge( array( $c['work'] ), $c['site']['roots'] ) as $needed ) {
+		$target = null !== $target && ! wpshq_backup_inside( $needed, $target['full'] ) ? $target : null;
+	}
+	if ( null === $target || max( array_map( 'strlen', explode( '/', $target['rel'] ) ) ) > 255 ) {
+		throw new WPSHQ_Restore_Stop( 'not_allowed', is_string( $plan['p'] ?? null ) ? $plan['p'] : '' );
+	}
+	return $target + $plan;
+}
+
+/**
+ * Looks at one line of the plan before the switch: is everything there, and can it be done?
+ *
+ * @param array $c     Context.
+ * @param array $line  From wpshq_restore_line().
+ * @param int   $n     Its number.
+ * @param array $moved What earlier lines do to folders: path => dir, swap or gone.
+ * @throws WPSHQ_Restore_Stop When not.
+ */
+function wpshq_restore_check( $c, $line, $n, $moved ) {
+	$say  = wpshq_backup_path_out( $line['rel'] );
+	$part = wpshq_restore_kept( $c, $n, 'part' );
+	$mode = (int) ( $line['o'] ?? 0 );
+	$up   = $line['dir'];
+	while ( $up !== $line['root'] && ( isset( $moved[ $up ] ) || 'dir' !== wpshq_restore_kind( $up ) ) ) {
+		// It comes with an earlier line. One nobody asked for would stay after an undo, and a link would lead away.
+		if ( isset( $moved[ $up ] ) ? 'gone' === $moved[ $up ] && 'gone' !== $line['k'] : 'gone' !== $line['k'] || '' !== wpshq_restore_kind( $up ) ) {
+			throw new WPSHQ_Restore_Stop( 'not_allowed', $say );
+		}
+		$up = dirname( $up );
+	}
+	$disk = @stat( $up . '/' );
+	$work = @stat( $c['work'] . '/' );
+	if ( ! $disk || ! $work || $disk['dev'] !== $work['dev'] ) {
+		throw new WPSHQ_Restore_Stop( 'other_disk', $say );
+	}
+	if ( ! is_writable( $up . '/' ) ) {
+		throw new WPSHQ_Restore_Stop( 'not_writable', $say );
+	}
+	if ( 'gone' === $line['k'] ) {
+		return;
+	}
+	if ( 'file' !== $line['k'] ) {
+		if ( is_file( $part ) ) {
+			unlink( $part ); // Sent for another plan.
+		}
+		if ( ( ! is_dir( $part ) && ! mkdir( $part ) ) || ! chmod( $part, ( $mode & 02777 ) | 0700 ) ) {
+			throw new WPSHQ_Restore_Stop( 'disk_full', $say );
+		}
+		return;
+	}
+	if ( 'file' !== wpshq_restore_kind( $part ) || filesize( $part ) !== (int) $line['s'] ) {
+		throw new WPSHQ_Restore_Stop( 'missing_part', $say );
+	}
+	// Another database in wp-config.php would leave the site without the one that was just restored.
+	if ( 'wp-config.php' === $line['rel'] ) {
+		$login = wpshq_restore_config( $part );
+		// phpcs:ignore Universal.Operators.StrictComparisons -- the order doesn't matter
+		if ( null === $login || $login != wpshq_restore_config( $c['site']['config'] ) || $line['full'] !== $c['site']['config'] ) {
+			throw new WPSHQ_Restore_Stop( 'other_config', $say );
+		}
+	}
+	if ( ! chmod( $part, $mode & 0777 ) || ! touch( $part, (int) $line['m'] ) ) {
+		throw new WPSHQ_Restore_Stop( 'not_writable', $say );
+	}
+}
+
+/**
+ * Checks the whole plan and makes the journal as long as it gets. Goes on where the last request stopped.
+ *
+ * @param array $c Context.
+ * @return bool False when the time is up.
+ * @throws WPSHQ_Restore_Stop When something is missing or can't be done.
+ */
+function wpshq_restore_ready( $c ) {
+	$db     = wpshq_restore_db( $c );
+	$tables = wpshq_restore_tables( $c );
+	$plan   = fopen( wpshq_restore_kept( $c, 'files', 'part' ), 'rb' );
+	if ( ! $plan ) {
+		throw new WPSHQ_Restore_Stop( 'missing_part', 'files' );
+	}
+	$loaded = $tables ? array_column( wpshq_backup_query( $db, 'SELECT t FROM ' . wpshq_restore_table( $c, 'n', 0 ) . ' WHERE state = 2' )->fetch_all(), 0 ) : array();
+	foreach ( $tables as $i => $table ) {
+		if ( ! $table['gone'] && ! in_array( (string) $i, $loaded, true ) ) {
+			throw new WPSHQ_Restore_Stop( 'missing_part', $table['name'] );
+		}
+	}
+	$n     = 0;
+	$moved = array();
+	$done  = wpshq_restore_journal( $c )['at'];
+	if ( 0 === $done ) {
+		wpshq_restore_phase( $c, '0' );
+	}
+	$journal = fopen( $c['work'] . '/journal', 'ab' );
+	while ( false !== ( $line = fgets( $plan ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition
+		$line = wpshq_restore_line( $c, $line );
+		if ( ++$n > $done ) {
+			if ( wpshq_restore_late( $c ) ) {
+				return false;
+			}
+			wpshq_restore_check( $c, $line, $n, $moved );
+		}
+		if ( 'file' !== $line['k'] ) {
+			$moved[ $line['full'] ] = $line['k'];
+		}
+		if ( $n <= $done ) {
+			continue;
+		}
+		if ( 1 !== fwrite( $journal, '-' ) || ! fflush( $journal ) ) {
+			throw new WPSHQ_Restore_Stop( 'disk_full' );
+		}
+	}
+	return true;
+}
+
+/**
+ * Puts the backup in place. Asked for again after a stop it goes on, also when it was on its way back.
+ *
+ * @param array $c Context.
+ * @return array
+ * @throws WPSHQ_Restore_Stop When it can't go on.
+ */
+function wpshq_restore_switch( $c ) {
+	$phase = wpshq_restore_journal( $c )['phase'];
+	if ( 'S' === $phase ) {
+		return wpshq_restore_settle( $c );
+	}
+	if ( 'K' === $phase || 'X' === $phase ) {
+		throw new WPSHQ_Restore_Stop( 'ended' );
+	}
+	if ( '0' === $phase ) {
+		if ( wpshq_restore_someone_updates( $c ) ) {
+			throw new WPSHQ_Restore_Stop( 'updating' );
+		}
+		if ( ! wpshq_restore_ready( $c ) ) {
+			return wpshq_restore_so_far( $c );
+		}
+	}
+	return wpshq_restore_go( $c, false );
+}
+
+/**
+ * Puts everything back as it was before the switch.
+ *
+ * @param array $c Context.
+ * @return array
+ * @throws WPSHQ_Restore_Stop When it can't go on.
+ */
+function wpshq_restore_undo( $c ) {
+	$phase = wpshq_restore_journal( $c )['phase'];
+	if ( '0' === $phase ) {
+		return array( 'done' => true );
+	}
+	if ( 'U' === $phase ) {
+		return wpshq_restore_settle( $c );
+	}
+	if ( 'K' === $phase || 'X' === $phase ) {
+		throw new WPSHQ_Restore_Stop( 'ended' );
+	}
+	return wpshq_restore_go( $c, true );
+}
+
+/**
+ * The switch, in either direction: tables, then files; backwards files, then tables.
+ *
+ * @param array $c    Context.
+ * @param bool  $back Backwards.
+ * @return array
+ */
+function wpshq_restore_go( $c, $back ) {
+	wpshq_restore_db( $c ); // Not a page of maintenance before it is known that the database answers.
+	$tables = wpshq_restore_tables( $c );
+	wpshq_restore_phase( $c, $back ? 'R' : 'F' );
+	wpshq_restore_maintenance( $c, true );
+	if ( ! $back ) {
+		wpshq_restore_rename_tables( $c, $tables, false );
+	}
+	if ( ! wpshq_restore_files( $c, $back ) ) {
+		return wpshq_restore_so_far( $c );
+	}
+	if ( $back ) {
+		wpshq_restore_rename_tables( $c, $tables, true );
+	}
+	wpshq_restore_phase( $c, $back ? 'U' : 'S' );
+	return wpshq_restore_settle( $c );
+}
+
+/**
+ * An answer in the middle of the switch.
+ *
+ * @param array $c Context.
+ * @return array
+ */
+function wpshq_restore_so_far( $c ) {
+	$text = substr( (string) file_get_contents( $c['work'] . '/journal' ), WPSHQ_RESTORE_HEAD );
+	return array(
+		'done'  => false,
+		'phase' => wpshq_restore_journal( $c )['phase'],
+		'at'    => substr_count( $text, 'd' ),
+		'of'    => strlen( $text ),
+	);
+}
+
+/**
+ * Whether tables of the database exist.
+ *
+ * @param mysqli $db Connection.
+ * @return array<string, true> By quoted name.
+ */
+function wpshq_restore_there( $db ) {
+	$there = array();
+	foreach ( wpshq_backup_query( $db, 'SHOW TABLES' )->fetch_all() as $row ) {
+		$there[ wpshq_backup_name( $row[0] ) ] = true;
+	}
+	return $there;
+}
+
+/**
+ * Switches all tables in one statement. Servers document that as one step, but old ones could be cut off in it: so only
+ * what is still to do is asked for, by looking at which tables exist.
+ *
+ * @param array   $c      Context.
+ * @param array[] $tables From wpshq_restore_tables().
+ * @param bool    $back   Backwards.
+ */
+function wpshq_restore_rename_tables( $c, $tables, $back ) {
+	if ( ! $tables ) {
+		return;
+	}
+	$db    = $c['db'];
+	$there = wpshq_restore_there( $db );
+	$steps = array();
+	$fresh = true; // Not one of them is moved yet.
+	foreach ( $tables as $i => $table ) {
+		$name = wpshq_backup_name( $table['name'] );
+		$new  = wpshq_restore_table( $c, 'n', $i );
+		$old  = wpshq_restore_table( $c, 'o', $i );
+		if ( $back ) {
+			$fresh = $fresh && ! isset( $there[ $new ] ) && ( ! $table['gone'] || isset( $there[ $old ] ) );
+			if ( ! $table['gone'] && ! isset( $there[ $new ] ) && isset( $there[ $name ] ) ) {
+				$steps[] = "$name TO $new";
+				unset( $there[ $name ] );
+			}
+			if ( isset( $there[ $old ] ) ) {
+				if ( isset( $there[ $name ] ) ) {
+					$steps[] = "$name TO " . wpshq_restore_aside( $c, $there ); // Somebody made it again meanwhile.
+				}
+				$steps[] = "$old TO $name";
+			}
+		} else {
+			$fresh = $fresh && ! isset( $there[ $old ] ) && ( $table['gone'] || isset( $there[ $new ] ) );
+			if ( isset( $there[ $name ] ) && ( $table['gone'] || isset( $there[ $new ] ) ) ) {
+				$steps[] = "$name TO " . ( isset( $there[ $old ] ) ? wpshq_restore_aside( $c, $there ) : $old );
+			}
+			if ( isset( $there[ $new ] ) ) {
+				$steps[] = "$new TO $name";
+			}
+		}
+	}
+	if ( $fresh ) {
+		wpshq_restore_carry( $c, $tables, $back );
+	}
+	if ( $steps ) {
+		// With the checks on, foreign keys go along with the tables they point to.
+		wpshq_backup_query( $db, 'SET SESSION foreign_key_checks = 1' );
+		wpshq_restore_change( $db, 'RENAME TABLE ' . implode( ', ', $steps ) );
+		wpshq_backup_query( $db, 'SET SESSION foreign_key_checks = 0' );
+	}
+}
+
+/**
+ * A free name for a table that came up where another one belongs.
+ *
+ * @param array $c     Context.
+ * @param array $there From wpshq_restore_there(); the name is added.
+ * @return string
+ */
+function wpshq_restore_aside( $c, &$there ) {
+	$i = 1000000;
+	while ( isset( $there[ wpshq_restore_table( $c, 'o', $i ) ] ) ) {
+		++$i;
+	}
+	$there[ wpshq_restore_table( $c, 'o', $i ) ] = true;
+	return wpshq_restore_table( $c, 'o', $i );
+}
+
+/**
+ * Switches the files, line by line.
+ *
+ * @param array $c    Context.
+ * @param bool  $back Backwards, from the last line.
+ * @return bool False when the time is up.
+ */
+function wpshq_restore_files( $c, $back ) {
+	$marks = substr( (string) file_get_contents( $c['work'] . '/journal' ), WPSHQ_RESTORE_HEAD );
+	$plan  = fopen( wpshq_restore_kept( $c, 'files', 'part' ), 'rb' );
+	$lines = array(); // Where each line begins.
+	$at    = 0;
+	while ( false !== ( $line = fgets( $plan ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition
+		$lines[] = $at;
+		$at     += strlen( $line );
+	}
+	$count = count( $lines );
+	for ( $i = 0; $i < $count; $i++ ) {
+		$n    = $back ? $count - $i : $i + 1;
+		$mark = $marks[ $n - 1 ] ?? '-';
+		if ( $back ? '-' === $mark || 'u' === $mark : 'd' === $mark ) {
+			continue;
+		}
+		if ( wpshq_restore_late( $c ) ) {
+			return false;
+		}
+		fseek( $plan, $lines[ $n - 1 ] );
+		$line = wpshq_restore_line( $c, (string) fgets( $plan ) );
+		wpshq_restore_mark( $c, $n, $back ? 'r' : 'b' );
+		if ( $back ) {
+			wpshq_restore_file_back( $c, $line, $n );
+		} else {
+			wpshq_restore_file( $c, $line, $n );
+		}
+		wpshq_restore_mark( $c, $n, $back ? 'u' : 'd' );
+	}
+	return true;
+}
+
+/**
+ * Puts one file or folder in its place: what is there goes to .old, .part comes in. Each is there or not, so a second try
+ * finds what the first one left to do.
+ *
+ * @param array $c    Context.
+ * @param array $line From wpshq_restore_line().
+ * @param int   $n    Its number.
+ * @throws WPSHQ_Restore_Stop When it can't be done.
+ */
+function wpshq_restore_file( $c, $line, $n ) {
+	$part = wpshq_restore_kept( $c, $n, 'part' );
+	$old  = wpshq_restore_kept( $c, $n, 'old' );
+	$gone = 'gone' === $line['k'];
+	if ( ! $gone && '' === wpshq_restore_kind( $part ) ) {
+		if ( '' !== wpshq_restore_kind( wpshq_restore_kept( $c, $n, 'lost' ) ) ) {
+			throw new WPSHQ_Restore_Stop( 'missing_part', wpshq_backup_path_out( $line['rel'] ) );
+		}
+		return; // It is in its place.
+	}
+	$there = wpshq_restore_kind( $line['full'] );
+	$had   = '' !== wpshq_restore_kind( $old );
+	if ( ( $gone && $had ) || ( 'dir' === $line['k'] && 'dir' === $there ) ) {
+		return;
+	}
+	if ( '' !== $there ) {
+		wpshq_restore_rename( $line, $had ? wpshq_restore_free( $c, $n ) : $old, true );
+	}
+	if ( ! $gone ) {
+		wpshq_restore_make_folder( $line['root'], $line['dir'] );
+		wpshq_restore_rename( $line, $part, false );
+	}
+}
+
+/**
+ * The same backwards: what came in goes back to .part, .old returns.
+ *
+ * @param array $c    Context.
+ * @param array $line From wpshq_restore_line().
+ * @param int   $n    Its number.
+ */
+function wpshq_restore_file_back( $c, $line, $n ) {
+	$part  = wpshq_restore_kept( $c, $n, 'part' );
+	$old   = wpshq_restore_kept( $c, $n, 'old' );
+	$lost  = wpshq_restore_kept( $c, $n, 'lost' );
+	$there = wpshq_restore_kind( $line['full'] );
+	if ( 'gone' !== $line['k'] && '' === wpshq_restore_kind( $part ) && '' === wpshq_restore_kind( $lost ) ) {
+		if ( '' === $there ) {
+			touch( $lost ); // Somebody deleted it. Without this the old file would be taken for it next time.
+		} else {
+			wpshq_restore_rename( $line, $part, true );
+			$there = '';
+		}
+	}
+	if ( '' !== wpshq_restore_kind( $old ) ) {
+		if ( '' !== $there ) {
+			wpshq_restore_rename( $line, wpshq_restore_free( $c, $n ), true );
+		}
+		wpshq_restore_make_folder( $line['root'], $line['dir'] );
+		wpshq_restore_rename( $line, $old, false );
+	}
+}
+
+/**
+ * A free place for something that came up during the switch where a file of the restore belongs.
+ *
+ * @param array $c Context.
+ * @param int   $n Line.
+ * @return string
+ */
+function wpshq_restore_free( $c, $n ) {
+	$i = 1;
+	while ( '' !== wpshq_restore_kind( wpshq_restore_kept( $c, $n, 'aside' . $i ) ) ) {
+		++$i;
+	}
+	return wpshq_restore_kept( $c, $n, 'aside' . $i );
+}
+
+/**
+ * Opens the site again. The connector clears the object cache at the next request, when it finds the file made here.
+ *
+ * @param array $c Context.
+ * @return array
+ * @throws WPSHQ_Restore_Stop When a switch is under way.
+ */
+function wpshq_restore_settle( $c ) {
+	if ( ! in_array( wpshq_restore_journal( $c )['phase'], array( 'S', 'U' ), true ) ) {
+		throw new WPSHQ_Restore_Stop( 'not_switched' );
+	}
+	$file = $c['site']['places']['content'] . '/wpshq-restore-done.php';
+	if ( str_contains( (string) @file_get_contents( $c['site']['roots']['wordpress'] . '/.maintenance' ), basename( $c['work'] ) ) ) {
+		file_put_contents( $file, "<?php\n// The site was switched to another database: the caches are cleared at the next request.\n" );
+		if ( function_exists( 'opcache_reset' ) ) {
+			@opcache_reset();
+		}
+	}
+	wpshq_restore_maintenance( $c, false );
+	return array( 'done' => true );
+}
+
+/**
+ * Takes the connections of apps along to the database that comes in: from the one the site uses now, never from a backup.
+ * A connection that was ended since the backup stays ended, one that is in use goes on, and none gains rights with a role
+ * from another day. Runs again without a change when it was cut off.
+ *
+ * @param array   $c      Context.
+ * @param array[] $tables From wpshq_restore_tables().
+ * @param bool    $back   To the old tables.
+ */
+function wpshq_restore_carry( $c, $tables, $back ) {
+	$db    = $c['db'];
+	$site  = $c['site'];
+	$there = wpshq_restore_there( $db );
+	$into  = array();
+	foreach ( $tables as $i => $table ) {
+		$to = wpshq_restore_table( $c, $back ? 'o' : 'n', $i );
+		if ( isset( $there[ $to ] ) && isset( $there[ wpshq_backup_name( $table['name'] ) ] ) ) {
+			$into[ $table['name'] ] = $to;
+		}
+	}
+	$names = array(
+		'users'    => $site['users'],
+		'usermeta' => $site['usermeta'],
+		'options'  => $site['prefix'] . 'options',
+		'tokens'   => $site['prefix'] . 'cm_mcp_oauth_tokens',
+		'log'      => $site['prefix'] . 'cm_ai_log',
+	);
+	$live  = array();
+	$next  = array();
+	foreach ( $names as $key => $name ) {
+		$live[ $key ] = wpshq_backup_name( $name );
+		$next[ $key ] = $into[ $name ] ?? $live[ $key ]; // Not switched: it stays the one in use.
+	}
+	$known   = array_column( wpshq_backup_query( $db, "SELECT a.ID FROM $live[users] a JOIN $next[users] b ON a.ID = b.ID AND BINARY a.user_login = BINARY b.user_login" )->fetch_all(), 0 );
+	$known   = array_fill_keys( array_map( 'strval', $known ), true );
+	$was     = wpshq_restore_connections( $db, $site, $live );
+	$will    = wpshq_restore_connections( $db, $site, $next );
+	$roles   = array( wpshq_restore_roles( $db, $site, $live ), wpshq_restore_roles( $db, $site, $next ) );
+	$gains   = array();
+	$carries = function ( $user, $id ) use ( $known, $was, $will, $roles, $back, &$gains, $site ) {
+		if ( ! isset( $known[ $user ] ) ) {
+			return false;
+		}
+		if ( ! empty( $was[ $user ]['cm_mcp_operator'][1][ $id ] ) || ( $back && isset( $will[ $user ]['cm_mcp_scopes'][1][ $id ] ) ) ) {
+			return true; // The app's own, or one that had these rights before the restore.
+		}
+		$caps             = $site['prefix'] . 'capabilities';
+		$gains[ $user ] ??= array() !== array_diff_key( wpshq_restore_caps( $roles[1], $will[ $user ][ $caps ][1] ?? array() ), wpshq_restore_caps( $roles[0], $was[ $user ][ $caps ][1] ?? array() ) );
+		return ! $gains[ $user ];
+	};
+	if ( $next['usermeta'] !== $live['usermeta'] ) {
+		wpshq_restore_carry_users( $db, $next['usermeta'], $was, $will, $carries );
+	}
+	if ( $next['options'] !== $live['options'] ) {
+		wpshq_restore_carry_options( $db, $live['options'], $next['options'], $back );
+	}
+	if ( ! $back && $next['log'] !== $live['log'] ) {
+		// What was approved then may have been used since.
+		wpshq_restore_change( $db, "UPDATE $next[log] SET status = 'expired' WHERE status IN ('pending', 'approved')" );
+	}
+	if ( $next['tokens'] !== $live['tokens'] ) {
+		if ( $back ) {
+			wpshq_restore_change( $db, "DELETE FROM $next[tokens]" );
+		} else {
+			// Not a moment without the table: an undo would take the one in use for it.
+			$fresh = wpshq_restore_table( $c, 'n', 1000000 );
+			$spare = wpshq_restore_table( $c, 'n', 1000001 );
+			wpshq_restore_change( $db, "DROP TABLE IF EXISTS $fresh, $spare" );
+			wpshq_restore_change( $db, "CREATE TABLE $fresh LIKE $live[tokens]" );
+			wpshq_restore_change( $db, "RENAME TABLE $next[tokens] TO $spare, $fresh TO $next[tokens]" );
+			wpshq_restore_change( $db, "DROP TABLE $spare" );
+		}
+		foreach ( wpshq_backup_query( $db, "SELECT DISTINCT user_id, family FROM $live[tokens]" )->fetch_all() as list( $user, $family ) ) {
+			if ( $carries( $user, 'oauth:' . $family ) ) {
+				wpshq_restore_change( $db, "INSERT INTO $next[tokens] SELECT * FROM $live[tokens] WHERE user_id = " . (int) $user . ' AND family = ' . wpshq_backup_quote( $family ) );
+			}
+		}
+	}
+}
+
+// What each connection may do, by its id, in the user's details.
+const WPSHQ_RESTORE_META = array( 'cm_mcp_scopes', 'cm_mcp_toolsets', 'cm_mcp_trusted', 'cm_mcp_operator', 'cm_mcp_namespaces' );
+// The app id of Application Passwords that are such connections (WPSHQ_MCP_APP_ID).
+const WPSHQ_RESTORE_APP = '285c2739-211b-4f6f-98fb-121e7d24d97b';
+
+/**
+ * Connections and roles in a table of user details.
+ *
+ * @param mysqli   $db    Connection.
+ * @param array    $site  prefix.
+ * @param string[] $names Quoted names: usermeta.
+ * @return array<string, array<string, array{0: string, 1: array, 2: string[]}>> user => key => the value, unpacked, and the
+ *                                                                               rows that hold it.
+ */
+function wpshq_restore_connections( $db, $site, $names ) {
+	$keys = array_map( 'wpshq_backup_quote', array_merge( WPSHQ_RESTORE_META, array( '_application_passwords', $site['prefix'] . 'capabilities' ) ) );
+	$out  = array();
+	foreach ( wpshq_backup_query( $db, "SELECT umeta_id, user_id, meta_key, meta_value FROM $names[usermeta] WHERE meta_key IN (" . implode( ', ', $keys ) . ') ORDER BY umeta_id DESC' )->fetch_all() as $row ) {
+		$list                      = @unserialize( (string) $row[3], array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- how WordPress stores them; no classes
+		$rows                      = $out[ $row[1] ][ $row[2] ][2] ?? array();
+		$out[ $row[1] ][ $row[2] ] = array( (string) $row[3], is_array( $list ) ? $list : array(), array_merge( $rows, array( $row[0] ) ) );
+	}
+	return $out;
+}
+
+/**
+ * The roles a database knows: role => its rights.
+ *
+ * @param mysqli   $db    Connection.
+ * @param array    $site  prefix.
+ * @param string[] $names Quoted names: options.
+ * @return array<string, array>
+ */
+function wpshq_restore_roles( $db, $site, $names ) {
+	$row   = wpshq_backup_query( $db, "SELECT option_value FROM $names[options] WHERE option_name = " . wpshq_backup_quote( $site['prefix'] . 'user_roles' ) )->fetch_row();
+	$roles = $row ? @unserialize( (string) $row[0], array( 'allowed_classes' => false ) ) : array(); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- as above
+	return is_array( $roles ) ? array_map(
+		function ( $role ) {
+			return (array) ( $role['capabilities'] ?? array() );
+		},
+		$roles
+	) : array();
+}
+
+/**
+ * Everything a user may do.
+ *
+ * @param array $roles From wpshq_restore_roles().
+ * @param array $has   The user's roles and rights.
+ * @return array<string, true>
+ */
+function wpshq_restore_caps( $roles, $has ) {
+	$out = array();
+	foreach ( array_filter( $has ) as $name => $yes ) {
+		$out += array_fill_keys( array_keys( array_filter( $roles[ $name ] ?? array( $name => $yes ) ) ), true );
+	}
+	return $out;
+}
+
+/**
+ * The part of wpshq_restore_carry() for the users' details.
+ *
+ * @param mysqli   $db      Connection.
+ * @param string   $table   Quoted name of the table that comes in.
+ * @param array    $was     Connections now, from wpshq_restore_connections().
+ * @param array    $will    Connections in the table that comes in.
+ * @param callable $carries Whether a user's connection comes along.
+ */
+function wpshq_restore_carry_users( $db, $table, $was, $will, $carries ) {
+	foreach ( array_keys( $was + $will ) as $user ) {
+		$user = (string) $user;
+		foreach ( array_merge( WPSHQ_RESTORE_META, array( '_application_passwords' ) ) as $key ) {
+			list( $value, $list ) = $was[ $user ][ $key ] ?? array( '', array() );
+			$there                = $will[ $user ][ $key ] ?? array( '', array(), array() );
+			if ( '_application_passwords' === $key ) {
+				// Other passwords are the backup's, like the login password.
+				$ours  = function ( $item ) {
+					return WPSHQ_RESTORE_APP === ( $item['app_id'] ?? '' );
+				};
+				$new   = array_values( array_filter( $list, fn( $item ) => $ours( $item ) && $carries( $user, $item['uuid'] ?? '' ) ) );
+				$rest  = array_values( array_filter( $there[1], fn( $item ) => ! $ours( $item ) ) );
+				$old   = array_values( array_filter( $there[1], $ours ) );
+				$list  = $new === $old ? $there[1] : array_merge( $rest, $new );
+				$value = $list === $there[1] ? $there[0] : serialize( $list ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- how WordPress stores them
+			} else {
+				$new   = array_filter( $list, fn( $id ) => $carries( $user, $id ), ARRAY_FILTER_USE_KEY );
+				$value = $new === $list ? $value : serialize( $new ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- as above
+				$list  = $new;
+			}
+			$rows = $there[2];
+			$row  = array_pop( $rows ); // The first one is the one WordPress reads.
+			if ( $rows ) {
+				wpshq_restore_change( $db, "DELETE FROM $table WHERE umeta_id IN (" . implode( ', ', array_map( 'intval', $rows ) ) . ')' );
+			}
+			if ( null === $row && $list ) {
+				wpshq_restore_change( $db, "INSERT INTO $table (user_id, meta_key, meta_value) VALUES (" . (int) $user . ', ' . wpshq_backup_quote( $key ) . ', ' . wpshq_backup_quote( $value ) . ')' );
+			} elseif ( null !== $row && $value !== $there[0] && ( $list || $there[1] ) ) { // An empty list stays as it was written.
+				wpshq_restore_change( $db, $list ? "UPDATE $table SET meta_value = " . wpshq_backup_quote( $value ) . ' WHERE umeta_id = ' . (int) $row : "DELETE FROM $table WHERE umeta_id = " . (int) $row );
+			}
+		}
+	}
+}
+
+/**
+ * The part of wpshq_restore_carry() for the options: whether apps may connect at all, and passwords that wait while the
+ * plugin is off. Allowances of an hour and links to sign in end with the restore.
+ *
+ * @param mysqli $db   Connection.
+ * @param string $from Quoted name of the table in use.
+ * @param string $to   Quoted name of the table that comes in.
+ * @param bool   $back To the old tables.
+ */
+function wpshq_restore_carry_options( $db, $from, $to, $back ) {
+	foreach ( array( 'cm_mcp_enabled', 'cm_mcp_oauth_db_version', 'wpshq_mcp_parked' ) as $name ) {
+		$name = wpshq_backup_quote( $name );
+		$now  = wpshq_backup_query( $db, "SELECT option_value, autoload FROM $from WHERE option_name = $name" )->fetch_row();
+		$then = wpshq_backup_query( $db, "SELECT option_value, autoload FROM $to WHERE option_name = $name" )->fetch_row();
+		if ( $now === $then ) {
+			continue;
+		}
+		if ( ! $now ) {
+			wpshq_restore_change( $db, "DELETE FROM $to WHERE option_name = $name" );
+		} elseif ( $then ) {
+			wpshq_restore_change( $db, "UPDATE $to SET option_value = " . wpshq_backup_quote( $now[0] ) . ', autoload = ' . wpshq_backup_quote( $now[1] ) . " WHERE option_name = $name" );
+		} else {
+			wpshq_restore_change( $db, "INSERT INTO $to (option_name, option_value, autoload) VALUES ($name, " . wpshq_backup_quote( $now[0] ) . ', ' . wpshq_backup_quote( $now[1] ) . ')' );
+		}
+	}
+	if ( ! $back ) {
+		foreach ( array( 'cm_ai_similar_', '_transient_cm_login_link_', '_transient_timeout_cm_login_link_' ) as $start ) {
+			wpshq_restore_change( $db, "DELETE FROM $to WHERE LEFT(option_name, " . strlen( $start ) . ') = ' . wpshq_backup_quote( $start ) );
+		}
+	}
 }
 
 /**
@@ -1325,5 +2095,5 @@ function wpshq_restore_empty( $c, $dir, $last ) {
 
 // Asked for by its own address, not loaded by the connector.
 if ( ! defined( 'ABSPATH' ) ) {
-	wpshq_restore_door();
+	wpshq_restore_door( WPSHQ_RESTORE_SECRET, WPSHQ_RESTORE_EXPIRES );
 }

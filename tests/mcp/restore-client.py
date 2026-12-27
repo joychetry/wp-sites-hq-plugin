@@ -5,18 +5,23 @@
   restore-client.py ask JSON            one request to the restore file of the last "begin", prints the answer
   restore-client.py begin [WORK]        opens the site's restore file; its address and secret go to $RS_STATE
   restore-client.py send DIR [WHAT]     look, compare, send and load; WHAT: everything, files or database
+  restore-client.py plan [LINE...]      a plan of only these lines, "EVIL" for each file; then the switch: its error or "switched"
   restore-client.py switch|undo|keep|discard   until it is done
-  restore-client.py kills DIR SITE_ROOT [EVERY]   cuts PHP off at every change of the switch and of the undo
+  restore-client.py snapshot SITE_ROOT FILE    every file and table as they are now
+  restore-client.py differs FILE FILE          the names of what is not the same in two of them
+  restore-client.py kills DIR SITE_ROOT [EVERY [FIRST]]   cuts PHP off at every change of the switch and of the undo
 
 Environment: BK_URL, BK_TOKEN and RS_STATE (a file); for "kills" also DB_BASE, DB_CLIENT and DB_SOCK.
 """
-import base64, gzip, hashlib, importlib.util, json, os, random, secrets, signal, socket, stat, subprocess, sys, time, urllib.error, urllib.request
+import base64, gzip, hashlib, importlib.util, json, os, random, re, secrets, signal, socket, stat, subprocess, sys, time, urllib.error, urllib.request
 
 spec = importlib.util.spec_from_file_location("bk", os.path.join(os.path.dirname(os.path.abspath(__file__)), "backup-client.py"))
 bk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bk)
 STATE = os.environ.get("RS_STATE", "")
 PIECE = 1024 * 1024
+# What a backup leaves out and a restore leaves where it is, also when the folder around it isn't in the backup.
+STAYS = ("other_site", "other_backups", "kept_versions", "restore")
 
 
 class Cut(Exception):
@@ -103,15 +108,17 @@ def make_plan(d, b):
         now = bk.listing(root)
         there = {f["path"]: f for f in now["files"]}
         folders = {f["path"] for f in now["folders"]}
-        left = [p["path"] for p in now["problems"]]
+        left = [p["path"] for p in now["problems"] if p["why"] in STAYS]
+        known = {p["path"] for p in had["problems"]}
         want = {f["path"]: f for f in had["files"]}
         want_folders = {f["path"]: f["mode"] for f in had["folders"]}
-        whole = {p for p in left if p in want_folders and p.startswith("wp-content/")}
+        whole = {p["path"] for p in now["problems"] if p["path"] in want_folders and p["path"].startswith("wp-content/")}
         inside = lambda p, folders: any(p == f or p.startswith(f + "/") for f in folders)
         # What isn't in the backup goes: a folder at once, unless something in it was left out.
         extra = sorted(p for p in folders - set(want_folders) if not any(l.startswith(p + "/") for l in left))
         gone = [p for p in extra if not inside(os.path.dirname(p), extra)]
         gone += [p for p in there if p not in want and not inside(p, gone)]
+        gone += [p["path"] for p in now["problems"] if p["why"] == "link" and p["path"] not in known | set(want) | set(want_folders) and not inside(p["path"], gone)]
         plan += [{"k": "gone", "r": root, "p": p} for p in gone]
         for p, mode in sorted(want_folders.items()):
             if p not in folders:
@@ -120,7 +127,7 @@ def make_plan(d, b):
             if p == "wp-config.php":
                 continue
             line = {"k": "file", "r": root, "p": p, "s": f["size"], "m": f["mtime"], "o": f["mode"]}
-            if p in there and there[p]["size"] == f["size"] and not inside(p, whole):
+            if p in there and (there[p]["size"], there[p]["mode"]) == (f["size"], f["mode"]) and not inside(p, whole):
                 compare.append(line)
             else:
                 plan.append(line)
@@ -235,6 +242,8 @@ def snapshot(root):
                 files[rel] = "-> " + os.readlink(p).decode()
             elif stat.S_ISDIR(s.st_mode):
                 files[rel] = s.st_mode & 0o7777
+            elif not stat.S_ISREG(s.st_mode):
+                files[rel] = "no file"
             elif not n.startswith(b"wpshq-restore-") and n != b"debug.log":
                 key = (s.st_ino, s.st_size, s.st_mtime_ns)
                 if key not in hashes:
@@ -244,13 +253,16 @@ def snapshot(root):
     names = [n for n in mysql("SHOW TABLES").decode().split("\n") if n and not n.startswith("wpshq")]
     quoted = ["`" + n.replace("`", "``") + "`" for n in names]
     shape = mysql("".join(f"SHOW CREATE TABLE {q};" for q in quoted)).decode()
+    shape = "\n" + shape.replace("\tCREATE TABLE ", "\nCREATE TABLE ")
     sums = mysql("CHECKSUM TABLE " + ",".join(quoted) + " EXTENDED").decode().split("\n")
-    return files, dict(zip(names, sums)), shape
+    return files, dict(zip(names, sums)), shape.split("\nCREATE TABLE ")
 
 
 def differs(a, b):
+    if os.environ.get("RS_DEBUG"):
+        print(*(x for x in set("\n".join(a[2]).split("\n")) ^ set("\n".join(b[2]).split("\n"))), sep="\n", file=open(os.environ["RS_DEBUG"], "a"))
     out = [k for i in (0, 1) for k in set(a[i]) | set(b[i]) if a[i].get(k) != b[i].get(k)]
-    return sorted(out) + (["the structure of a table"] if a[2] != b[2] else [])
+    return sorted(out) + (["structure: " + ", ".join(sorted({x[:60].split("`")[1] for x in set(a[2]) ^ set(b[2])}))] if a[2] != b[2] else [])
 
 
 class Server:
@@ -279,7 +291,7 @@ class Server:
 CHANGES = ["phase", "mark", "rename", "change", "maintenance", "make_folder"]
 
 
-def kills(d, root, every=1):
+def kills(d, root, every=1, first=1):
     s, out = door(), {}
     file = os.path.join(root, os.path.basename(s["url"]))
     ctl = d + "/kill"
@@ -320,27 +332,46 @@ def kills(d, root, every=1):
         now = snapshot(root)
         bad = differs(now, want)
         if bad:
-            out.setdefault("wrong", []).append([name, at, how, bad[:6]])
+            bad += sorted(set("\n".join(now[2]).split("\n")) ^ set("\n".join(want[2]).split("\n")))[:6]
+            out.setdefault("wrong", []).append([name, at, how, bad[:12]])
         checks[0] += 1
+
+    # The connections are carried over into the new tables only once, so each switch gets them as they were loaded.
+    loaded = [n for n in mysql("SHOW TABLES").decode().split("\n") if n.startswith("wpshqn_") and not n.endswith("_0")]
+    loaded = [n for n in loaded if any(c in mysql(f"SHOW CREATE TABLE {n}").decode() for c in ("`umeta_id`", "`option_name`", "`approval_json`", "`token_hash`"))]
+    mysql("DROP DATABASE IF EXISTS wp_loaded; CREATE DATABASE wp_loaded;" + "".join(f"CREATE TABLE wp_loaded.{n} LIKE {n}; INSERT INTO wp_loaded.{n} SELECT * FROM {n};" for n in loaded))
+
+    def as_loaded():
+        mysql("SET sql_mode='';" + "".join(f"DROP TABLE {n}; CREATE TABLE {n} LIKE wp_loaded.{n}; INSERT INTO {n} SELECT * FROM wp_loaded.{n};" for n in loaded))
 
     checks, runs = [0], {}
     try:
+        assert len(loaded) == 4, loaded
         before = snapshot(root)
+        as_loaded()
         step("switch")
         after = snapshot(root)
         assert differs(before, after), "the switch changed nothing"
         out["changed"] = len(differs(before, after))
-        with open(ctl + ".n") as h:
-            forward = int(h.read())
         step("undo")
         with open(ctl + ".n") as h:
             back = int(h.read())
         check(before, "a whole undo", 0, "")
+        as_loaded()  # The first switch also makes the journal, so the second one is counted.
+        step("switch")
+        with open(ctl + ".n") as h:
+            forward = int(h.read())
+        check(after, "a second switch", 0, "")
+        step("undo")
         out["points"] = {"switch": forward, "undo": back}
         # (which way it was going, how it is taken up again, what the site has to be then)
         for way, points, press, want in (("switch", forward, "switch", after), ("switch", forward, "undo", before), ("undo", back, "undo", before), ("undo", back, "switch", after)):
-            for at in range(1, points + 1, every):
-                step("undo" if way == "switch" else "switch")
+            for at in range(first, points + 1, every):
+                if way == "switch":
+                    step("undo")
+                    as_loaded()
+                else:
+                    step("switch")
                 assert step(way, at), f"{way} was not cut off at {at}"
                 step(press)
                 check(want, f"{way} then {press}", at, "once")
@@ -348,7 +379,7 @@ def kills(d, root, every=1):
                 check(want, f"{way} then {press}", at, "twice")
                 runs[f"{way} then {press}"] = runs.get(f"{way} then {press}", 0) + 1
         # Cut off again and again, in any direction, before it gets through once.
-        dice = random.Random(4)
+        dice = random.Random(int(os.environ.get("KILL_SEED", first)))
         for n in range(60 // every):
             for _ in range(dice.randint(2, 5)):
                 step(dice.choice(("switch", "undo")), dice.randint(1, max(forward, back)))
@@ -379,10 +410,26 @@ def main():
         elif what == "send":
             out = send(*args)
             out.pop("plan")
+        elif what == "plan":
+            sure(ask("put", items=[{"id": n, "at": 0, "size": 4, **pack(b"EVIL")} for n, a in enumerate(args, 1) if '"file"' in a]))
+            put("files", "".join(a + "\n" for a in args).encode())
+            out = ask("switch")
+            out = out.get("error") or ("switched" if out["done"] else out)
         elif what == "load":
             with open(args[0] + "/backup.json") as h:
                 load(args[0], json.load(h), args[1:])
             out = {}
+        elif what == "snapshot":
+            files, sums, shapes = snapshot(args[0])
+            if os.environ["DB_CLIENT"] == "mysql":
+                # MySQL writes out an inherited character set once a table was made from SQL, and a foreign key gets a new name.
+                shapes = [re.sub(r"( CHARACTER SET \w+)?( COLLATE \w+)?( NOT NULL| NULL| DEFAULT|,?$)", r"\3", re.sub("CONSTRAINT `[^`]+` FOREIGN", "FOREIGN", t), flags=re.M) for t in shapes]
+            # A backup knows the time of a file to the second.
+            with open(args[1], "w") as h:
+                json.dump([{k: (*v[:2], v[2] // 10**9) if isinstance(v, tuple) else v for k, v in files.items()}, sums, shapes], h)
+            out = {}
+        elif what == "differs":
+            out = differs(*(json.load(open(a)) for a in args))
         elif what == "kills":
             out = kills(args[0], args[1], *map(int, args[2:]))
         else:

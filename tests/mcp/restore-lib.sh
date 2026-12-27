@@ -28,8 +28,8 @@ rs_damage() {
     local p=$CONTENT/plugins/cm-shop u=$CONTENT/uploads/cmrs
     rm -r "$p"; mkdir -p "$CONTENT/plugins/evil/sub" "$u/new"; echo '<?php // shell' >"$CONTENT/plugins/evil/sub/x.php"; ln -s /etc/passwd "$CONTENT/plugins/evil-link"
     echo '<?php // shell' >"$u/2026/image.php"; echo '<?php // shell' >"$SITE_ROOT/wp-admin/evil.php"; printf 'new' >"$u/new/order.pdf"
-    printf '\n// injected\n' >>"$SITE_ROOT/index.php"; sed -i 's/true/false/' "$SITE_ROOT/wp-includes/version.php"; touch -r "$SITE_ROOT/wp-load.php" "$SITE_ROOT/wp-includes/version.php"
-    printf FILE >"$u/was-file"; touch -d '2001-02-03 04:05:06' "$u/was-file" # same size, same time
+    printf '\n// injected\n' >>"$SITE_ROOT/index.php"; cp -p "$SITE_ROOT/wp-includes/version.php" "$WORK/version"; sed -i 's/@since/@SINCE/' "$SITE_ROOT/wp-includes/version.php"; touch -r "$WORK/version" "$SITE_ROOT/wp-includes/version.php" # same size, same time
+    printf FILE >"$u/was-file"; touch -d '2001-02-03 04:05:06' "$u/was-file"
     rm -r "$u/turned"; ln -s /tmp "$u/turned"; rm "$u/2026/big.bin"; mkdir "$u/2026/big.bin"; echo in >"$u/2026/big.bin/in"; rmdir "$u/2026/empty"
     sql "DELETE FROM wp_cm_order WHERE id = 1; INSERT INTO wp_cm_order (who) VALUES ('later'); ALTER TABLE wp_cm_old ADD extra INT DEFAULT 5; CREATE TABLE wp_cm_later (id INT PRIMARY KEY, order_id INT, FOREIGN KEY (order_id) REFERENCES wp_cm_order (id)) ENGINE=InnoDB; INSERT INTO wp_cm_later VALUES (1, 4)" >/dev/null
     wpe 'deactivate_plugins("cm-shop/cm-shop.php", true); wp_update_post(["ID" => get_option("cm_rs_post"), "post_content" => "hacked"]); $p = wp_insert_post(["post_title" => "After the backup", "post_status" => "publish"]); wp_insert_comment(["comment_post_ID" => $p, "comment_content" => "after"]); update_option("cm_rs", "after"); update_option("blogname", "Hacked"); wp_insert_user(["user_login" => "later", "user_pass" => "x", "user_email" => "later@example.com"]);' >/dev/null

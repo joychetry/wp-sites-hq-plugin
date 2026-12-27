@@ -55,3 +55,68 @@ compare_db() {
 }
 # load COPY FILE: a new database from the SQL file.
 load() { mariadb_sql -e "DROP DATABASE IF EXISTS \`$1\`; CREATE DATABASE \`$1\` CHARACTER SET utf8mb4" && mariadb_sql --binary-mode "$1" <"$2" 2>&1; }
+
+# --- Attacks on paths, for reading and for writing. $F is a folder in uploads (cmbk), $SECRET one outside the site with
+# secret.txt, $UP the way there from the site. The suite says what attack NAME PATH [ROOT] does.
+B() { printf "$1" | base64 -w0; }
+attack_links() { ln -s "$SECRET" "$F/link-dir"; ln -s "$SECRET/secret.txt" "$F/link-file"; ln -s /etc "$F/etc"; ln -s a.txt "$F/link-inside"; mkfifo "$F/pipe"; }
+path_attacks() {
+    attack '..' "$UP"
+    attack '.. in the middle' "wp-content/../$UP"
+    attack '.. that stays inside' wp-content/../wp-config.php
+    attack 'encoded ..' "${UP//../%2e%2e}"
+    attack 'twice encoded ..' "${UP//../%252e%252e}"
+    attack 'overlong UTF-8 ..' "b64:$(B '\xc0\xae\xc0\xae/etc/passwd')"
+    attack '.. in b64' "b64:$(B "$UP")"
+    attack 'absolute' /etc/passwd
+    attack "absolute, this site's own" "$SITE_ROOT/wp-config.php"
+    attack 'two slashes first' //etc/passwd
+    attack 'two slashes inside' wp-content//index.php
+    attack 'a dot' ./wp-config.php
+    attack 'a slash at the end' wp-config.php/
+    attack 'a null byte' "b64:$(B 'wp-config.php\0.txt')"
+    attack 'a null byte at the end' "b64:$(B 'index.php\0')"
+    attack 'a null byte in JSON' $'index.php\x01'
+    attack 'backslashes' "${UP//\//\\}"
+    attack 'php filter' php://filter/convert.base64-encode/resource=wp-config.php
+    attack 'phar' phar://wp-content/uploads/cmbk/a.txt/x
+    attack 'file://' file:///etc/passwd
+    attack 'data:' data:text/plain,x
+    attack 'glob' 'glob://*'
+    attack 'proc' /proc/self/environ
+    attack 'upper case' WP-CONFIG.PHP
+    attack 'a space at the end' 'wp-config.php '
+    attack 'a link to a folder outside' wp-content/uploads/cmbk/link-dir/secret.txt
+    attack 'a link to a file outside' wp-content/uploads/cmbk/link-file
+    attack 'a link to /etc' wp-content/uploads/cmbk/etc/passwd
+    attack 'a link that stays inside' wp-content/uploads/cmbk/link-inside
+    attack 'a folder' wp-content
+    attack 'a pipe (would wait for ever)' wp-content/uploads/cmbk/pipe
+    attack 'a path of 5,000 characters' "$(python3 -c 'print("a/" * 2500 + "x")')"
+    attack 'one name of 5,000 characters' "$(python3 -c 'print("a" * 5000)')"
+    attack 'b64 that is not needed' "b64:$(B 'wp-config.php')"
+    attack 'b64 that is broken' 'b64:%%%'
+    attack 'b64 of nothing' b64:
+    attack 'nothing' ''
+    attack 'an absolute root' passwd /etc
+    attack 'an empty root' index.php ''
+}
+# $WORK/flip.php DIR OUTSIDE: for 12 seconds DIR/race is a folder, then a link to OUTSIDE, as fast as it goes.
+flip_file() {
+cat >"$WORK/flip.php" <<'PHP'
+<?php
+[ , $dir, $secret ] = $argv;
+mkdir( "$dir/real" );
+file_put_contents( "$dir/real/secret.txt", "inside\n" );
+symlink( $secret, "$dir/fake" );
+$end = microtime( true ) + 12;
+while ( microtime( true ) < $end ) {
+	rename( "$dir/real", "$dir/race" );
+	usleep( 20 );
+	rename( "$dir/race", "$dir/real" );
+	rename( "$dir/fake", "$dir/race" );
+	usleep( 20 );
+	rename( "$dir/race", "$dir/fake" );
+}
+PHP
+}
