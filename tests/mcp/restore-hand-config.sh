@@ -51,7 +51,12 @@ check 'typed: now only wp-config.php does, closed to others' "$(holds) $(cd "$SI
 check 'typed: of the wp-config.php of the backup nothing else changed' "$(diff "$WORK/site/wp-config.php" "$SITE_ROOT/wp-config.php" | grep -c '^>')" 3
 check 'typed: the site runs on the other database' "$(wpe 'global $wpdb; echo $wpdb->get_var("SELECT DATABASE()"), " ", get_option("cm_rs");') $(code "$SITE/")" 'cm_other before 200'
 check 'typed: where it is can be told without the password, what it gained can not' "$(bare '{"do":"state"}' | jq -c '[.phase, .gained, .need_login]') $(ask '{"do":"state"}' | jq -c '[.phase, .gained.posts, .need_login]')" '["S",null,true] ["S",0,null]'
-rs undo >/dev/null; check 'typed: after an undo no file holds it' "$(holds)" ''
+wrong() { jq -c '.typed.DB_PASSWORD = "x"' "$RS_STATE" >"$WORK/bare"; RS_STATE=$WORK/bare rs ask "$1"; }
+phase() { ask '{"do":"state"}' | jq -r .phase; }
+check 'typed: a keep without the password, or with a wrong one, does nothing' "$(bare '{"do":"keep"}' | jq -r .error) $(wrong '{"do":"keep"}' | jq -r .error) $(phase)" 'need_login no_database S'
+check 'typed: so the undo is still there' "$(rs undo) $(phase)" '{"done": true} U'
+check 'typed: after an undo no file holds it' "$(holds)" ''
+check 'typed: nor does such a discard do anything' "$(bare '{"do":"discard"}' | jq -r .error) $(wrong '{"do":"discard"}' | jq -r .error) $(phase)" 'need_login no_database U'
 check 'typed: a second switch writes it again' "$(rs switch) $(holds)" '{"done": true} wp-config.php'
 end; snap after; check 'typed: thrown away, the site is what it was' "$(rs differs "$WORK/before" "$WORK/after") $(mariadb_sql -N -B cm_other -e 'SHOW TABLES')" '[] '
 # Another choice after rows were sent: they go from the first database.

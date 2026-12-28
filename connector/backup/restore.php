@@ -3799,7 +3799,9 @@ function wpshq_restore_discard( $c ) {
  */
 function wpshq_restore_end( $c, $phase ) {
 	$journal = wpshq_restore_journal( $c );
-	wpshq_restore_phase( $c, $phase );
+	if ( ! wpshq_restore_is_undecided( $c ) ) {
+		wpshq_restore_db( $c );
+	}
 	$last  = wpshq_restore_order( $c );
 	$goes  = array_keys( 'K' === $phase ? array_intersect( $last[1], array( 'stays' ) ) : array_intersect( $last[0] + $last[1], array( 'named', 'holds' ) ) );
 	$marks = substr( (string) @file_get_contents( $c['work'] . '/journal' ), WPSHQ_RESTORE_HEAD );
@@ -3820,6 +3822,7 @@ function wpshq_restore_end( $c, $phase ) {
 			$back[ $n ] = array( $line, $kept );
 		}
 	}
+	wpshq_restore_phase( $c, $phase ); // Nothing before this may note it: after it there is no way back.
 	$wait = $back && in_array( PHP_SAPI, array( 'fpm-fcgi', 'cgi-fcgi', 'litespeed' ), true ) ? $journal['since'] + (int) ini_get( 'user_ini.cache_ttl' ) + 5 - time() : 0;
 	if ( $wait > 0 ) {
 		return array(
@@ -3839,14 +3842,24 @@ function wpshq_restore_end( $c, $phase ) {
 }
 
 /**
+ * Whether nobody chose a database yet, so nothing of this restore can be in one.
+ *
+ * @param array $c Context.
+ * @return bool
+ */
+function wpshq_restore_is_undecided( $c ) {
+	return ! empty( $c['site']['hand'] ) && empty( $c['site']['db'] ) && ! $c['db'];
+}
+
+/**
  * Deletes this restore's tables and its working folder, as far as the time allows. What says how far it is goes last.
  *
  * @param array $c Context.
  * @return bool Whether all of it is gone.
  */
 function wpshq_restore_clean( $c ) {
-	if ( ! empty( $c['site']['hand'] ) && empty( $c['site']['db'] ) && ! $c['db'] ) {
-		return wpshq_restore_remove_work( $c ); // Nobody chose a database yet.
+	if ( wpshq_restore_is_undecided( $c ) ) {
+		return wpshq_restore_remove_work( $c );
 	}
 	$db = wpshq_restore_db( $c );
 	wpshq_restore_maintenance( $c, false );
