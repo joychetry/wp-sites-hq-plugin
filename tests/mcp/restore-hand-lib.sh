@@ -16,6 +16,8 @@ dump() { "$DB_BASE/bin/$DB_CLIENT-dump" --no-defaults --socket="$DB_SOCK" -uroot
 
 # A site with sign-ins of every kind, its backup, and a copy of it all: what a restore has to give, and to bring it back.
 hand_backup() {
+    # What other suites left: files no backup holds, and tables the dump of this site could not bring back in strict mode.
+    drop_fixtures; rm -rf "${CONTENT:?}/cache" "${CONTENT:?}"/wpshq-kept-*
     rs_site
     AGENT=$(connect admin admin 'An agent' -d scope=full -d 'toolsets[]=site' | jq -r .access_token)
     read -r _ _ PASSWORD <<<"$(mint '')"
