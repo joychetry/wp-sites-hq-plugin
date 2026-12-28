@@ -11,9 +11,10 @@
  * the database decides what a step still has to do, so each one can be cut off anywhere and be asked for again, in either
  * direction. The journal says where to go on and which way it was going.
  *
- * For a site that is down the app fills in the file itself, and a person puts it next to wp-config.php. Then it works with
- * nothing else there: no WordPress, no wp-content, no tables. WPSHQ_RESTORE_HAND says what the site was like. That comes from
- * a backup, so maybe from a site that was broken into, and is checked value by value (wpshq_restore_hand()).
+ * For a site that is down the app fills in the file itself, and a person puts it into the WordPress folder, where
+ * wp-load.php is or was; wp-config.php can be one folder up. Then it works with nothing else there: no WordPress, no
+ * wp-content, no tables. WPSHQ_RESTORE_HAND says what the site was like. That comes from a backup, so maybe from a site that
+ * was broken into, and is checked value by value (wpshq_restore_hand()).
  *
  * Inside WordPress this file only defines functions: the path and database rules here are the ones for reading, too.
  *

@@ -314,7 +314,8 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
 
 A site that answers with an error, is empty or lost its plugin has no
 `restore-begin`. Then the app fills in the constants of `restore.php` itself, and a
-person puts it next to `wp-config.php` as `wpshq-restore-<32 hex>.php`. It needs
+person puts it into the WordPress folder, as `wpshq-restore-<32 hex>.php`. That is
+where `wp-load.php` is or was; `wp-config.php` can be one folder up. It needs
 nothing else there: no WordPress, no `wp-content`, no tables. All of the above
 applies, with these differences.
 

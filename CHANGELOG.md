@@ -38,7 +38,7 @@ connector library in `connector/` has its own version, named in each entry.
 - After a restore, apps you disconnected since the backup stay disconnected, and
   the ones you use stay connected without gaining rights.
 - A site that shows an error, is empty or lost this plugin can be restored too:
-  the WP Sites HQ app makes one file, and you put it next to `wp-config.php`. It
+  the WP Sites HQ app makes one file, and you put it into the WordPress folder. It
   works with nothing else there, also into another database, whose password is
   written only into the site's own `wp-config.php`. Tables of another WordPress in
   the same database are left alone.

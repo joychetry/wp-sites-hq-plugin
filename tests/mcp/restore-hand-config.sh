@@ -121,6 +121,9 @@ check 'elsewhere: the working folder is in wp-content' "$(find "$UP" -name "wpsh
 rs use backup "$WORK/o" >/dev/null; rs send "$WORK/o" >/dev/null; check 'elsewhere: switched' "$(rs switch)" '{"done": true}'; tree "$UP" restored; tree "$WORK/want" wanted
 check 'elsewhere: every file is where it was' "$(files_differ wanted restored | xargs)" ''; whole 'elsewhere: and every table'
 rs undo >/dev/null; check 'elsewhere: undone and thrown away, both folders are empty' "$(rs discard)$(tree "$UP" after; rs differs "$WORK/before" "$WORK/after")" '{"done": true, "file_left": false}[]'
+# So a person must not be told to put the file beside wp-config.php, which is one folder up here.
+says() { (cd "$(dirname "$0")/../.." && tr -s ' *\n' ' ' <"$1" | grep -oE 'puts? it (next to|into) [^,.;]*' | xargs -d '\n'); }
+check 'the papers send the file into the WordPress folder' "$(for f in docs/CONNECTOR.md CHANGELOG.md connector/backup/restore.php; do says "$f"; done)" "$(printf 'put%s it into the WordPress folder\n' s '' s)"
 # A neighbour: another WordPress in the same parent folder.
 mkdir "$UP/app"; echo '<?php' >"$UP/app/wp-load.php"; elsewhere; check 'elsewhere: not into the folder of another WordPress' "$(ask '{"do":"open"}' | jq -c .) $(ls "$UP/app")" "{\"error\":\"outside\",\"at\":\"$UP/app\",\"number\":0} wp-load.php"
 rm "$UP/app/wp-load.php"; rmdir "$UP/app"; echo '<?php' >"$UP/wp-load.php"; elsewhere; check 'elsewhere: nor beside one' "$(ask '{"do":"open"}' | jq -r .error) $(ls "$UP" | xargs)" 'outside web wp-load.php'
