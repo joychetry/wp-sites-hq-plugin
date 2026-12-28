@@ -26,13 +26,12 @@ except Exception: print(a); sys.exit()
 d = base64.b64decode(p["data"]); d = gzip.decompress(d) if p["gz"] else d
 print(p["error"] or "ok", p["length"], p["size"], d.decode("utf-8", "replace")[:200])'
 }
-B() { printf "$1" | base64 -w0; }
 
 # --- What is listed
 mkdir -p "$F/a/b" "$F/a.d" "$F/empty"
 echo one >"$F/a/b/1.txt"; echo two >"$F/a.txt"; echo x >"$F/a.d/x"; : >"$F/zero"; echo d >"$F/ sp ace '\"&%2e.txt"; printf nl >"$F/line"$'\n'"break.txt"; echo u >"$F/ünï-日本-🎉.txt"
 printf bad >"$F/"$'bad\xff\xfe.txt'; echo b64 >"$F/b64:eA=="; echo back >"$F/back\\slash.txt"
-ln -s "$SECRET" "$F/link-dir"; ln -s "$SECRET/secret.txt" "$F/link-file"; ln -s /etc "$F/etc"; ln -s a.txt "$F/link-inside"; ln -s nowhere "$F/dangling"; mkfifo "$F/pipe"
+attack_links; ln -s nowhere "$F/dangling"
 echo no >"$F/unreadable"; chmod 000 "$F/unreadable"; mkdir "$F/closed"; echo no >"$F/closed/x"; chmod 000 "$F/closed"
 mkdir "$F/shut"; echo no >"$F/shut/x"; chmod 644 "$F/shut"; chmod 750 "$F/empty"
 LISTED=$(bk list wordpress)
@@ -140,45 +139,7 @@ check 'more than 4 MB, 501 items or a negative offset is refused' "$(invalid '{"
 UP=$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], os.path.realpath(sys.argv[2])))' "$SECRET/secret.txt" "$SITE_ROOT")
 check 'the way out used below is right' "$(cat "$(realpath "$SITE_ROOT")/$UP")" SECRET-OUTSIDE
 attack() { check "attack: $1" "$(read1 "$2" 0 1000 "${3-wordpress}")" '!~ok '; }
-attack '..' "$UP"
-attack '.. in the middle' "wp-content/../$UP"
-attack '.. that stays inside' wp-content/../wp-config.php
-attack 'encoded ..' "${UP//../%2e%2e}"
-attack 'twice encoded ..' "${UP//../%252e%252e}"
-attack 'overlong UTF-8 ..' "b64:$(B '\xc0\xae\xc0\xae/etc/passwd')"
-attack '.. in b64' "b64:$(B "$UP")"
-attack 'absolute' /etc/passwd
-attack "absolute, this site's own" "$SITE_ROOT/wp-config.php"
-attack 'two slashes first' //etc/passwd
-attack 'two slashes inside' wp-content//index.php
-attack 'a dot' ./wp-config.php
-attack 'a slash at the end' wp-config.php/
-attack 'a null byte' "b64:$(B 'wp-config.php\0.txt')"
-attack 'a null byte at the end' "b64:$(B 'index.php\0')"
-attack 'a null byte in JSON' $'index.php\x01'
-attack 'backslashes' "${UP//\//\\}"
-attack 'php filter' php://filter/convert.base64-encode/resource=wp-config.php
-attack 'phar' phar://wp-content/uploads/cmbk/a.txt/x
-attack 'file://' file:///etc/passwd
-attack 'data:' data:text/plain,x
-attack 'glob' 'glob://*'
-attack 'proc' /proc/self/environ
-attack 'upper case' WP-CONFIG.PHP
-attack 'a space at the end' 'wp-config.php '
-attack 'a link to a folder outside' wp-content/uploads/cmbk/link-dir/secret.txt
-attack 'a link to a file outside' wp-content/uploads/cmbk/link-file
-attack 'a link to /etc' wp-content/uploads/cmbk/etc/passwd
-attack 'a link that stays inside' wp-content/uploads/cmbk/link-inside
-attack 'a folder' wp-content
-attack 'a pipe (would wait for ever)' wp-content/uploads/cmbk/pipe
-attack 'a path of 5,000 characters' "$(python3 -c 'print("a/" * 2500 + "x")')"
-attack 'one name of 5,000 characters' "$(python3 -c 'print("a" * 5000)')"
-attack 'b64 that is not needed' "b64:$(B 'wp-config.php')"
-attack 'b64 that is broken' 'b64:%%%'
-attack 'b64 of nothing' b64:
-attack 'nothing' ''
-attack 'an absolute root' passwd /etc
-attack 'an empty root' index.php ''
+path_attacks
 check 'attack: a path that is no text' "$(invalid '{"items":[{"root":"wordpress","path":["wp-config.php"],"offset":0,"length":1}]}')" ability_invalid_input
 for a in '../..' /etc .. wp-content/../.. b64:Li4= ''; do
     check "attack: list after '$a'" "$(bcallt backup-list-files "$(jq -cn --arg a "$a" '{root: "wordpress", after: $a}')" | jq -r .code)" cm_backup_path
@@ -192,22 +153,7 @@ check 'before: a file and a file in a folder are read' "$(both)" ' 16 ok 6 6 ins
 ln -sfn "$SECRET/secret.txt" "$F/swap.txt"; rm "$F/swapdir/secret.txt"; rmdir "$F/swapdir"; ln -s "$SECRET" "$F/swapdir"
 check 'swapped for links: neither is' "$(both)" ' 16 not_allowed 0 0 '
 # The same as fast as it goes, while reading.
-cat >"$WORK/flip.php" <<'PHP'
-<?php
-[ , $dir, $secret ] = $argv;
-mkdir( "$dir/real" );
-file_put_contents( "$dir/real/secret.txt", "inside\n" );
-symlink( $secret, "$dir/fake" );
-$end = microtime( true ) + 12;
-while ( microtime( true ) < $end ) {
-	rename( "$dir/real", "$dir/race" );
-	usleep( 20 );
-	rename( "$dir/race", "$dir/real" );
-	rename( "$dir/fake", "$dir/race" );
-	usleep( 20 );
-	rename( "$dir/race", "$dir/fake" );
-}
-PHP
+flip_file
 cat >"$WORK/race.py" <<'PY'
 import base64, collections, json, subprocess, sys, time
 args = json.dumps({"items": [{"root": "wordpress", "path": "wp-content/uploads/cmbk/race/secret.txt", "offset": 0, "length": 100}] * 500})

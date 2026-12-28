@@ -7,8 +7,7 @@ connector library in `connector/` has its own version, named in each entry.
 
 - Connector 1.2.0: the site can hand its files and database to the WP Sites HQ
   app for a backup, a few megabytes at a time. Nothing is packed or stored on
-  the server, and reading changes nothing on the site. There is no backup
-  screen in the app yet; this is the part the site needs for it.
+  the server, and reading changes nothing on the site.
 - Only the WP Sites HQ app can do this, signed in by an administrator (on a
   network: a network administrator, from the main site). AI apps, other
   connections and Application Passwords are refused and don't see these tools.
@@ -18,6 +17,26 @@ connector library in `connector/` has its own version, named in each entry.
   the sign-ins of connected apps are left out. Whatever is left out is named
   with the reason: also uploads kept outside WordPress, tables that aren't this
   site's, stored procedures, and folders that can't be opened.
+- The WP Sites HQ app can restore a backup. Everything is sent and checked
+  beside the running site first. Then visitors see a maintenance page for a
+  moment while files and tables are switched, and for 24 hours the restore can be
+  undone. A restore that is cut off at any moment can be finished or put back.
+- A restore is only kept by itself when the app found the site well after it.
+  Otherwise it stays open until a person decides, and what was there before stays
+  on the site and takes room.
+- A restore opens the site through one file with a random name that only answers
+  the app, over https. It closes itself after 20 wrong tries and deletes itself
+  when the restore ends. AI apps can't start or see one, and can't change the
+  site until it is kept or undone. Automatic updates wait for that long too.
+- After a restore of the database, and after undoing one, everybody signs in
+  again, with the passwords of the backup. Application Passwords that were
+  revoked since the backup stay revoked.
+- Files that PHP and the web server read on every request, such as `.user.ini`
+  and `.htaccess`, change last in a restore, and what they name is never missing.
+- If another program's tables point into the site's, or its tables have
+  triggers, only the files can be restored. The app names them first.
+- After a restore, apps you disconnected since the backup stay disconnected, and
+  the ones you use stay connected without gaining rights.
 - Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
   backed up this way, and are told so.
 - Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in

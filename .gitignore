@@ -13,3 +13,4 @@
 .impeccable/
 .playwright-mcp/
 /screenshots/
+__pycache__/

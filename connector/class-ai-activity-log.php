@@ -553,8 +553,8 @@ class WPSHQ_AI_Activity_Log {
 	public static function redact( $data ) {
 		if ( is_array( $data ) ) {
 			foreach ( $data as $k => $v ) {
-				// "auth" only as its own word (auth, auth_key, x-authorization), so author fields survive.
-				$data[ $k ] = is_string( $k ) && preg_match( '/pass|secret|token|api_?key|(^|[_-])auth(entication|orization)?([_-]|$)|cookie/i', $k ) ? '[redacted]' : self::redact( $v );
+				// "auth" only as its own word (auth, auth_key, x-authorization), so author fields survive. "work" is a restore's folder.
+				$data[ $k ] = is_string( $k ) && preg_match( '/pass|secret|token|api_?key|(^|[_-])auth(entication|orization)?([_-]|$)|cookie|^work$/i', $k ) ? '[redacted]' : self::redact( $v );
 			}
 			return $data;
 		}
@@ -566,10 +566,10 @@ class WPSHQ_AI_Activity_Log {
 					'/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/s',
 					// Application password (six groups of four); a digit and a capital keep plain words out.
 					'/\b(?=[^\n]{0,28}\d)(?=[^\n]{0,28}[A-Z])[A-Za-z0-9]{4}(?: [A-Za-z0-9]{4}){5}\b/',
-					// The folder of kept versions: on nginx its name is what keeps visitors out.
-					'/\bwpshq-kept-[0-9a-f]{32}\b/',
+					// The folders of kept versions and of a restore: on nginx their name is what keeps visitors out.
+					'/\b(wpshq-(?:kept|restore)-)[0-9a-f]{32}\b/',
 				),
-				array( '[redacted]', 'Bearer [redacted]', '[redacted]', '[redacted]', 'wpshq-kept-[redacted]' ),
+				array( '[redacted]', 'Bearer [redacted]', '[redacted]', '[redacted]', '$1[redacted]' ),
 				$data
 			);
 		}

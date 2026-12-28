@@ -19,6 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once __DIR__ . '/files.php';
 require_once __DIR__ . '/rows.php';
+require_once __DIR__ . '/begin.php';
 
 // Bytes before compression one answer holds at most, and the smallest size a full server still gets.
 const WPSHQ_BACKUP_CHUNK     = 4194304;
@@ -123,7 +124,7 @@ function wpshq_backup_pack( $bytes ) {
 }
 
 /**
- * Registers one tool with what all four share.
+ * Registers one tool with what all of them share.
  *
  * @param string $tool        Tool name; its execute function is wpshq_execute_<name>.
  * @param string $label       Label.
@@ -132,8 +133,9 @@ function wpshq_backup_pack( $bytes ) {
  * @param array  $required    Required ones.
  * @param array  $output      Output properties.
  * @param string $quiet       The tool whose row in the activity log stands for the app's calls of this one; '' for none.
+ * @param bool   $destructive Marked as a tool that can destroy something.
  */
-function wpshq_backup_register( $tool, $label, $description, $input, $required, $output, $quiet ) {
+function wpshq_backup_register( $tool, $label, $description, $input, $required, $output, $quiet, $destructive = false ) {
 	$schema = array(
 		'type'                 => 'object',
 		'properties'           => $input,
@@ -167,8 +169,8 @@ function wpshq_backup_register( $tool, $label, $description, $input, $required, 
 				'annotations'        => array(
 					// It only reads, but an app may run a read-only tool without asking anybody.
 					'readonly'    => false,
-					'destructive' => false,
-					'idempotent'  => true,
+					'destructive' => $destructive,
+					'idempotent'  => ! $destructive,
 				),
 			),
 		)
@@ -196,10 +198,20 @@ function wpshq_register_backup_abilities() {
 		__( 'Start a Backup', 'wp-sites-hq' ),
 		__( 'WP Sites HQ only. What a backup of this site holds: folders, tables, what is left out and why, and how much one request may read. Changes nothing.', 'wp-sites-hq' ),
 		array(
-			'note' => array(
+			'note'      => array(
 				'type'        => 'string',
 				'maxLength'   => 200,
 				'description' => 'Why the backup is made, for the activity log.',
+			),
+			'since'     => array(
+				'type'        => 'integer',
+				'minimum'     => 0,
+				'description' => 'Unix time of an older backup: also say what the site gained since, which a restore would lose, and what stands in the way of one.',
+			),
+			'last_user' => array(
+				'type'        => 'integer',
+				'minimum'     => 0,
+				'description' => 'The highest user id of that backup.',
 			),
 		),
 		array(),
@@ -237,6 +249,9 @@ function wpshq_register_backup_abilities() {
 				)
 			),
 			'zlib'      => $yes_no,
+			'gained'    => array( 'type' => array( 'object', 'null' ) ),
+			'ties'      => array( 'type' => array( 'object', 'null' ) ),
+			'people'    => array( 'type' => array( 'object', 'null' ) ),
 		),
 		''
 	);
@@ -394,6 +409,25 @@ function wpshq_execute_backup_start( $input = array() ) {
 	} catch ( RuntimeException $e ) {
 		return wpshq_backup_database_error();
 	}
+	$site = array(
+		'prefix'   => $wpdb->base_prefix,
+		'users'    => $wpdb->users,
+		'usermeta' => $wpdb->usermeta,
+	);
+	try {
+		$ties = isset( $input['since'] ) ? wpshq_restore_ties( $wpdb->dbh, array_column( $database['tables'], 'name' ) ) : null;
+	} catch ( RuntimeException $e ) {
+		return wpshq_backup_database_error();
+	}
+	try {
+		// Who may manage the site now: a restore of this backup says who gets that back.
+		$people = array(
+			'last'   => (int) wpshq_backup_query( $wpdb->dbh, 'SELECT MAX(ID) FROM ' . wpshq_backup_name( $wpdb->users ) )->fetch_row()[0],
+			'admins' => wpshq_restore_administrators( $wpdb->dbh, $site ),
+		);
+	} catch ( RuntimeException $e ) {
+		$people = null; // They are kept in another database, and not in the backup either.
+	}
 	$roots = array();
 	foreach ( wpshq_backup_roots() as $id => $dir ) {
 		$roots[] = array(
@@ -417,6 +451,9 @@ function wpshq_execute_backup_start( $input = array() ) {
 		),
 		'left_out'  => array_merge( wpshq_backup_left_out_files(), wpshq_backup_elsewhere( $database['uploads'] ), $database['left_out'] ),
 		'zlib'      => function_exists( 'gzencode' ),
+		'gained'    => isset( $input['since'] ) ? wpshq_restore_gained( $wpdb->dbh, $site, $input['since'], $input['last_user'] ?? 0 ) : null,
+		'ties'      => $ties,
+		'people'    => $people,
 	);
 }
 

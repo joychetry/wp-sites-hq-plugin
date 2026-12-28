@@ -85,6 +85,10 @@ function wpshq_connector_uninstall( $self ) {
 			require_once __DIR__ . '/kept-versions.php';
 		}
 		wpshq_kept_uninstall();
+		foreach ( array( 'files', 'rows', 'begin' ) as $file ) {
+			require_once __DIR__ . '/backup/' . $file . '.php';
+		}
+		wpshq_restore_prune( true );
 	}
 
 	$sites = is_multisite() ? get_sites(

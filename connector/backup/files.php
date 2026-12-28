@@ -12,30 +12,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+// The rules for a path are the same for reading here and for writing there.
+require_once __DIR__ . '/restore.php';
+
 // phpcs:disable WordPress.WP.AlternativeFunctions -- WP_Filesystem reads whole files only and may use FTP; this reads ranges and never writes
 // phpcs:disable WordPress.PHP.NoSilencedErrors -- a file can vanish or be unreadable at any moment; every result is checked
-
-/**
- * A folder's real path without a trailing slash and with "/" between its parts; null when it is not there.
- *
- * @param string $dir Folder.
- * @return string|null
- */
-function wpshq_backup_real( $dir ) {
-	$real = realpath( $dir );
-	return false === $real ? null : rtrim( str_replace( DIRECTORY_SEPARATOR, '/', $real ), '/' );
-}
-
-/**
- * Whether $path is $dir or inside it (both from wpshq_backup_real()).
- *
- * @param string $path Path.
- * @param string $dir  Folder.
- * @return bool
- */
-function wpshq_backup_inside( $path, $dir ) {
-	return str_starts_with( $path . '/', $dir . '/' );
-}
 
 /**
  * The uploads folder when wp-config.php moved it, or null.
@@ -124,134 +105,6 @@ function wpshq_backup_places() {
 		);
 	}
 	return $places;
-}
-
-/**
- * Why a file or folder is left out of a backup; '' when it belongs in it.
- *
- * @param string $full   Real path of the folder it is in + "/" + its name.
- * @param bool   $is_dir Folder.
- * @return string
- */
-function wpshq_backup_left_out( $full, $is_dir ) {
-	$places = wpshq_backup_places();
-	$slash  = (int) strrpos( $full, '/' ); // basename() drops bytes that are not letters in the server's locale.
-	$name   = substr( $full, $slash + 1 );
-	$in     = substr( $full, 0, $slash );
-	if ( ! $is_dir ) {
-		if ( 'error_log' === $name || 'debug.log' === $name ) {
-			return 'log';
-		}
-		return preg_match( '/^wpshq-restore-.*\.php$/sD', $name ) ? 'restore' : '';
-	}
-	if ( isset( $places['left_out'][ $full ] ) ) {
-		return $places['left_out'][ $full ];
-	}
-	if ( 'node_modules' === $name || '.git' === $name ) {
-		return ltrim( $name, '.' );
-	}
-	if ( str_starts_with( $name, 'wpshq-kept-' ) && $in === $places['content'] ) {
-		return 'kept_versions';
-	}
-	if ( str_starts_with( $name, 'wpshq-restore-' ) ) {
-		return 'restore';
-	}
-	if ( str_starts_with( $name, 'backwpup' ) && $in === $places['uploads'] ) {
-		return 'other_backups';
-	}
-	// Another WordPress in a subfolder. Never a folder this site itself runs from, whatever file somebody left in it; and
-	// inside wp-content a lone wp-config.php is a plugin's sample, not a site.
-	if ( file_exists( $full . '/wp-load.php' ) || ( file_exists( $full . '/wp-config.php' ) && ! wpshq_backup_inside( $full, $places['content'] ) ) ) {
-		foreach ( $places['own'] as $own ) {
-			if ( wpshq_backup_inside( $own, $full ) ) {
-				return '';
-			}
-		}
-		return 'other_site';
-	}
-	return '';
-}
-
-/**
- * A path as it travels. Names that are not UTF-8 go as "b64:<base64>", as does a name that starts with "b64:" itself.
- *
- * @param string $path Path.
- * @return string
- */
-function wpshq_backup_path_out( $path ) {
-	return str_starts_with( $path, 'b64:' ) || ! preg_match( '//u', $path ) ? 'b64:' . base64_encode( $path ) : $path; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- JSON cannot carry other bytes
-}
-
-/**
- * The path a caller means, or null when it could not be one from the list: nothing is cleaned up or guessed.
- *
- * @param mixed $path As it came.
- * @return string|null
- */
-function wpshq_backup_path_in( $path ) {
-	if ( ! is_string( $path ) || strlen( $path ) > 8192 ) {
-		return null;
-	}
-	if ( str_starts_with( $path, 'b64:' ) ) {
-		$sent = $path;
-		$path = (string) base64_decode( substr( $path, 4 ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- wpshq_backup_path_out()
-		if ( wpshq_backup_path_out( $path ) !== $sent ) {
-			return null;
-		}
-	}
-	// On Windows a "\" is a slash and a ":" starts a drive or a stream; elsewhere both are plain letters of a name.
-	if ( '' === $path || strlen( $path ) >= 4096 || str_contains( $path, "\0" ) || ( '\\' === DIRECTORY_SEPARATOR && strpbrk( $path, '\\:' ) ) ) {
-		return null;
-	}
-	return array_intersect( explode( '/', $path ), array( '', '.', '..' ) ) ? null : $path;
-}
-
-/**
- * Whether a path leads through no link right now. PHP remembers real paths for two minutes, so it is told to forget.
- *
- * @phpstan-impure
- * @param string $full Root + path.
- * @return bool
- */
-function wpshq_backup_is_real( $full ) {
-	clearstatcache( true );
-	return wpshq_backup_real( $full ) === $full;
-}
-
-/**
- * Runs $do inside a folder. Once PHP stands in it and it is the right one, a name opened there can't come from elsewhere,
- * whatever somebody swaps for a link on the way to it. PHP built for threads only pretends to change folders, so what is
- * read is checked by its path as well.
- *
- * @param string   $dir Folder (real path).
- * @param callable $do  What to do there.
- * @return mixed What $do returns; null when it can't be entered or is no longer that folder.
- */
-function wpshq_backup_in( $dir, $do ) {
-	$was = getcwd();
-	try {
-		if ( ! @chdir( $dir . '/' ) || rtrim( str_replace( DIRECTORY_SEPARATOR, '/', (string) getcwd() ), '/' ) !== $dir ) {
-			return null;
-		}
-		return $do();
-	} finally {
-		chdir( false === $was ? ABSPATH : $was );
-	}
-}
-
-/**
- * What is at a path: "file", "dir", "link", "other" (a socket, a pipe, a device) or "" when nothing is.
- *
- * @param array|false $stat lstat().
- * @return string
- */
-function wpshq_backup_kind( $stat ) {
-	$kinds = array(
-		0100000 => 'file',
-		0040000 => 'dir',
-		0120000 => 'link',
-	);
-	return $stat ? $kinds[ $stat['mode'] & 0170000 ] ?? 'other' : '';
 }
 
 /**
@@ -380,7 +233,7 @@ function wpshq_backup_visit( &$page, $dir, $rel, $name, $after ) {
 	$kind = wpshq_backup_kind( $stat );
 	$why  = '';
 	if ( 'dir' === $kind || 'file' === $kind ) {
-		$why = wpshq_backup_left_out( $full, 'dir' === $kind );
+		$why = wpshq_backup_left_out( $full, 'dir' === $kind, wpshq_backup_places() );
 		if ( '' === $why && 'dir' === $kind ) {
 			// Another root inside this one is listed under its own name.
 			if ( ! in_array( $full, wpshq_backup_roots(), true ) ) {
@@ -447,7 +300,7 @@ function wpshq_backup_left_out_files() {
 		$names = wpshq_backup_in_roots( $dir ) ? wpshq_backup_names( $dir, null, 2000 ) : null;
 		foreach ( $names ? $names : array() as $name ) {
 			$kind = wpshq_backup_kind( @lstat( $dir . '/' . $name ) );
-			$why  = 'dir' === $kind || 'file' === $kind ? wpshq_backup_left_out( $dir . '/' . $name, 'dir' === $kind ) : '';
+			$why  = 'dir' === $kind || 'file' === $kind ? wpshq_backup_left_out( $dir . '/' . $name, 'dir' === $kind, $places ) : '';
 			if ( '' !== $why ) {
 				$found[ $dir . '/' . $name ] = $why;
 			}
@@ -595,16 +448,9 @@ function wpshq_backup_read_bytes( $root, $path, $offset, $length, &$bytes, &$sta
  * @return string An error, or ''.
  */
 function wpshq_backup_read_here( $name, $full, $offset, $length, &$bytes, &$stat ) {
-	$handle = @fopen( $name, 'rbn' );
-	if ( ! $handle ) {
-		return 'unreadable';
-	}
-	// The name may have become a link between the check and fopen(): what is open has to be the file that is there.
-	$opened = fstat( $handle );
-	$there  = wpshq_backup_is_real( $full ) ? @lstat( $name ) : false;
-	if ( ! $opened || 'file' !== wpshq_backup_kind( $there ) || $opened['ino'] !== $there['ino'] || $opened['dev'] !== $there['dev'] ) {
-		fclose( $handle );
-		return 'not_allowed';
+	$handle = wpshq_backup_open( $name, $full, 'rbn' );
+	if ( is_string( $handle ) ) {
+		return $handle;
 	}
 	$ok   = 0 === fseek( $handle, $offset );
 	$left = $length;
@@ -636,10 +482,10 @@ function wpshq_backup_read_here( $name, $full, $offset, $length, &$bytes, &$stat
  */
 function wpshq_backup_left_out_above( $dir, $path ) {
 	static $folders = array();
-	$why            = wpshq_backup_left_out( $dir . '/' . $path, false );
+	$why            = wpshq_backup_left_out( $dir . '/' . $path, false, wpshq_backup_places() );
 	for ( $up = dirname( $path ); '' === $why && '.' !== $up; $up = dirname( $up ) ) {
 		$full             = $dir . '/' . $up;
-		$folders[ $full ] = $folders[ $full ] ?? wpshq_backup_left_out( $full, true );
+		$folders[ $full ] = $folders[ $full ] ?? wpshq_backup_left_out( $full, true, wpshq_backup_places() );
 		$why              = $folders[ $full ];
 	}
 	return $why;

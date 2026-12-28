@@ -81,6 +81,20 @@ function wpshq_kept_dir_name() {
 }
 
 /**
+ * The files that keep visitors out of a folder: name => content.
+ *
+ * @return array<string, string>
+ */
+function wpshq_kept_guards() {
+	return array(
+		'index.php'  => "<?php\n// Silence is golden.\n",
+		// RedirectMatch too: a kept plugin's own .htaccess can grant access again, but not take a redirect away.
+		'.htaccess'  => "<IfModule mod_authz_core.c>\n\tRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n\tOrder deny,allow\n\tDeny from all\n</IfModule>\n<IfModule mod_alias.c>\n\tRedirectMatch 403 ^\n</IfModule>\n",
+		'web.config' => "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n\t<system.webServer>\n\t\t<security>\n\t\t\t<authorization>\n\t\t\t\t<remove users=\"*\" roles=\"\" verbs=\"\" />\n\t\t\t\t<add accessType=\"Deny\" users=\"*\" />\n\t\t\t</authorization>\n\t\t</security>\n\t</system.webServer>\n</configuration>\n",
+	);
+}
+
+/**
  * Path of the store with a trailing slash, made on demand with the files that keep visitors out.
  *
  * @param WP_Filesystem_Base $fs Filesystem.
@@ -99,13 +113,7 @@ function wpshq_kept_make_root( $fs ) {
 			return '';
 		}
 	}
-	$guards = array(
-		'index.php'  => "<?php\n// Silence is golden.\n",
-		// RedirectMatch too: a kept plugin's own .htaccess can grant access again, but not take a redirect away.
-		'.htaccess'  => "<IfModule mod_authz_core.c>\n\tRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n\tOrder deny,allow\n\tDeny from all\n</IfModule>\n<IfModule mod_alias.c>\n\tRedirectMatch 403 ^\n</IfModule>\n",
-		'web.config' => "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n\t<system.webServer>\n\t\t<security>\n\t\t\t<authorization>\n\t\t\t\t<remove users=\"*\" roles=\"\" verbs=\"\" />\n\t\t\t\t<add accessType=\"Deny\" users=\"*\" />\n\t\t\t</authorization>\n\t\t</security>\n\t</system.webServer>\n</configuration>\n",
-	);
-	foreach ( $guards as $file => $content ) {
+	foreach ( wpshq_kept_guards() as $file => $content ) {
 		if ( ! $fs->exists( $root . $file ) && ! $fs->put_contents( $root . $file, $content, FS_CHMOD_FILE ) ) {
 			return '';
 		}

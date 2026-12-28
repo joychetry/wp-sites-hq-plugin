@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Who may call the backup tools: only the WP Sites HQ app's own sign-in of an administrator, by name, on the main site of
-# a network. They read wp-config.php and the whole database. Every tool x every other caller, over MCP, core's REST routes
+# Who may call the backup tools and restore-begin: only the WP Sites HQ app's own sign-in of an administrator, by name, on the main site of
+# a network. They read wp-config.php and the whole database, and
+# restore-begin opens the site for writing. Every tool x every other caller, over MCP, core's REST routes
 # and directly in PHP; what the tool lists show; and that a site on SQLite says it can't.
 # CM_MULTISITE=1 adds the network checks. Run: bash tests/mcp/backup-refused.sh
 . "$(dirname "$0")/lib.sh"
@@ -8,12 +9,13 @@
 ADMIN=${CM_ADMIN_USER:-admin} ADMIN_PASS=${CM_ADMIN_PASS:-admin}
 NET=$(wpe 'echo is_multisite() ? 1 : "";')
 MYSQL=$(wpe 'global $wpdb; echo $wpdb->dbh instanceof mysqli ? 1 : "";')
-TOOLS=(backup-start backup-list-files backup-read-files backup-read-rows)
+TOOLS=(backup-start backup-list-files backup-read-files backup-read-rows restore-begin)
 declare -A ARGS=(
     [backup-start]='{}'
     [backup-list-files]='{"root":"wordpress"}'
     [backup-read-files]='{"items":[{"root":"wordpress","path":"wp-config.php","offset":0,"length":100000}]}'
     [backup-read-rows]='{"tables":[{"name":"wp_users"}]}'
+    [restore-begin]="{\"name\":\"wpshq-restore-0123456789abcdef0123456789abcdef.php\",\"secret_sha256\":\"$(printf x | sha256sum | cut -d' ' -f1)\",\"expires_at\":$(($(date +%s) + 3600)),\"work\":\"0123456789abcdef0123456789abcdef\"}"
 )
 OP=$(connect "$ADMIN" "$ADMIN_PASS" 'WP Sites HQ' -d scope=full -d operator=1); AT=$(jq -r .access_token <<<"$OP")
 AG=$(connect "$ADMIN" "$ADMIN_PASS" 'WP Sites HQ (AI agents)' -d scope=full -d 'toolsets[]=site' -d 'toolsets[]=content' -d 'toolsets[]=media' -d 'toolsets[]=modules' -d trusted=1); AGT=$(jq -r .access_token <<<"$AG")
@@ -25,22 +27,23 @@ NONCE=$(curl -sk -b "$JAR" "$SITE/wp-admin/admin-ajax.php?action=rest-nonce")
 
 # What must never be in an answer: the tool ran.
 ran() { # RESPONSE -> yes when any of it came from the tool
-    [[ $1 == *'"structuredContent"'* && $1 != *'"isError":true'* || $1 == *leaked* || $1 == *DB_PASSWORD* || $1 == *'"parts"'* || $1 == *'"roots"'* ]] && echo ran || echo refused
+    [[ $1 == *'"structuredContent"'* && $1 != *'"isError":true'* || $1 == *leaked* || $1 == *DB_PASSWORD* || $1 == *'"parts"'* || $1 == *'"roots"'* || $1 == *'"work_ready"'* ]] || compgen -G "$SITE_ROOT/wpshq-restore-*" >/dev/null && echo ran || echo refused
 }
 
+names() { grep -oE '"(backup-[a-z-]+|restore-begin)"' <<<"$1" | sort -u | tr '\n' ' '; }
 L=$(brpc "$AT" tools/list)
-check "the app's own sign-in sees all four" "$(jq -c '[.result.tools[].name | select(startswith("backup-"))]' <<<"$L")" '["backup-list-files","backup-read-files","backup-read-rows","backup-start"]'
+check "the app's own sign-in sees all five" "$(jq -c '[.result.tools[].name | select(startswith("backup-") or . == "restore-begin")]' <<<"$L")" '["backup-list-files","backup-read-files","backup-read-rows","backup-start","restore-begin"]'
 # An app may run a read-only tool without asking anybody, so none of these is marked so.
-check 'none is marked read-only' "$(jq -c '[.result.tools[] | select(.annotations.readOnlyHint == true) | .name | select(startswith("backup-") or startswith("restore-"))]' <<<"$L")" '[]'
+check 'none is marked read-only' "$(jq -c '[.result.tools[] | select(.annotations.readOnlyHint == true) | .name | select(startswith("backup-") or . == "restore-begin")]' <<<"$L")" '[]'
 
-check 'an agent sign-in does not see them'    "$(brpc "$AGT" tools/list)" '!~backup-'
-check 'a read-only sign-in does not see them' "$(brpc "$ROT" tools/list)" '!~backup-'
-check 'an MCP password does not see them'     "$(rpc tools/list)" '!~backup-'
-check "core's ability list does not show them" "$(curl -sk -u "$PLAIN" "$SITE/wp-json/wp-abilities/v1/abilities?per_page=100")$(curl -sk -u "$PLAIN" "$SITE/wp-json/wp-abilities/v1/abilities?per_page=100&page=2")" '!~backup-'
+check 'an agent sign-in does not see them'    "$(names "$(brpc "$AGT" tools/list)")" ''
+check 'a read-only sign-in does not see them' "$(names "$(brpc "$ROT" tools/list)")" ''
+check 'an MCP password does not see them'     "$(names "$(rpc tools/list)")" ''
+check "core's ability list does not show them" "$(names "$(curl -sk -u "$PLAIN" "$SITE/wp-json/wp-abilities/v1/abilities?per_page=100")$(curl -sk -u "$PLAIN" "$SITE/wp-json/wp-abilities/v1/abilities?per_page=100&page=2")")" ''
 DL=$(brpc "$DT" tools/list)
 check 'the second administrator sees them'    "$DL" '~"name":"backup-start"'
 wpe "is_multisite() && revoke_super_admin(get_user_by('login', 'cm_bk')->ID); (new WP_User(0, 'cm_bk'))->set_role('editor');" >/dev/null
-check 'and no longer as an editor'            "$(brpc "$DT" tools/list)" '!~backup-'
+check 'and no longer as an editor'            "$(names "$(brpc "$DT" tools/list)")" ''
 
 for t in "${TOOLS[@]}"; do
     a=${ARGS[$t]}
@@ -171,13 +174,13 @@ if [[ -n $NET ]]; then
     ST=$(sube 'global $wpdb; $t = "cmat_" . bin2hex(random_bytes(32)); $f = bin2hex(random_bytes(16)); $wpdb->insert($wpdb->prefix . "cm_mcp_oauth_tokens", ["token_hash" => hash("sha256", $t), "type" => "access", "family" => $f, "user_id" => 1, "client_key" => "x", "client_name" => "WP Sites HQ", "resource" => WPSHQ_MCP_Server::endpoint_url(), "created_at" => time(), "expires_at" => time() + 3600]); WPSHQ_MCP_Server::save_connection_settings(1, "oauth:$f", "full", array_keys(WPSHQ_MCP_Server::toolsets())); WPSHQ_MCP_Approvals::make_operator(1, "oauth:$f"); echo $t;')
     srpc() { curl -sk -H "Authorization: Bearer $ST" -H 'Content-Type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$SUB/wp-json/classic-monks/v1/mcp"; }
     check 'sub-site: the sign-in works'       "$(srpc tools/list '{}')" '~"name":"create-login-link"'
-    check 'sub-site: it does not see them'    "$(srpc tools/list '{}')" '!~backup-'
+    check 'sub-site: it does not see them'    "$(names "$(srpc tools/list '{}')")" ''
     for t in "${TOOLS[@]}"; do
         check "$t: on a sub-site" "$(srpc tools/call "{\"name\":\"$t\",\"arguments\":${ARGS[$t]}}" | jq -c '.result.structuredContent | [.code, .error]')" "[\"cm_network_site\",\"This is one site in a network. Back it up from ${SITE#*://}.\"]"
     done
     # Administrator of the main site, but not of the network.
     wpe "(new WP_User(0, 'cm_bk'))->set_role('administrator');" >/dev/null
-    check 'a site administrator of a network does not see them' "$(brpc "$DT" tools/list)" '!~backup-'
+    check 'a site administrator of a network does not see them' "$(names "$(brpc "$DT" tools/list)")" ''
     for t in "${TOOLS[@]}"; do check "$t: a site administrator of a network" "$(ran "$(bcall "$DT" "$t" "${ARGS[$t]}")")" refused; done
 fi
 

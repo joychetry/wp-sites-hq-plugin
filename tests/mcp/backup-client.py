@@ -182,4 +182,5 @@ def main():
     print(json.dumps({**out, **stats}))
 
 
-main()
+if __name__ == "__main__":
+    main()
