@@ -251,7 +251,7 @@ function wpshq_register_backup_abilities() {
 			'zlib'      => $yes_no,
 			'gained'    => array( 'type' => array( 'object', 'null' ) ),
 			'ties'      => array( 'type' => array( 'object', 'null' ) ),
-			'people'    => array( 'type' => 'object' ),
+			'people'    => array( 'type' => array( 'object', 'null' ) ),
 		),
 		''
 	);
@@ -416,9 +416,17 @@ function wpshq_execute_backup_start( $input = array() ) {
 	);
 	try {
 		$ties = isset( $input['since'] ) ? wpshq_restore_ties( $wpdb->dbh, array_column( $database['tables'], 'name' ) ) : null;
-		$last = (int) wpshq_backup_query( $wpdb->dbh, 'SELECT MAX(ID) FROM ' . wpshq_backup_name( $wpdb->users ) )->fetch_row()[0];
 	} catch ( RuntimeException $e ) {
 		return wpshq_backup_database_error();
+	}
+	try {
+		// Who may manage the site now: a restore of this backup says who gets that back.
+		$people = array(
+			'last'   => (int) wpshq_backup_query( $wpdb->dbh, 'SELECT MAX(ID) FROM ' . wpshq_backup_name( $wpdb->users ) )->fetch_row()[0],
+			'admins' => wpshq_restore_administrators( $wpdb->dbh, $site ),
+		);
+	} catch ( RuntimeException $e ) {
+		$people = null; // They are kept in another database, and not in the backup either.
 	}
 	$roots = array();
 	foreach ( wpshq_backup_roots() as $id => $dir ) {
@@ -445,11 +453,7 @@ function wpshq_execute_backup_start( $input = array() ) {
 		'zlib'      => function_exists( 'gzencode' ),
 		'gained'    => isset( $input['since'] ) ? wpshq_restore_gained( $wpdb->dbh, $site, $input['since'], $input['last_user'] ?? 0 ) : null,
 		'ties'      => $ties,
-		// Who may manage the site now: a restore of this backup says who gets that back.
-		'people'    => array(
-			'last'   => $last,
-			'admins' => wpshq_restore_administrators( $wpdb->dbh, $site ),
-		),
+		'people'    => $people,
 	);
 }
 

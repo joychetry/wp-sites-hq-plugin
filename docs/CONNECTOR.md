@@ -173,7 +173,7 @@ They hand out `wp-config.php` and every row, so read this before changing them.
   the answer. A table named twice in one request is refused (`cm_backup_twice`).
 - **Needs** `$wpdb->dbh` to be `mysqli` on MySQL or MariaDB.
 - **`people`** in `backup-start`: `last`, the highest user id, and `admins`, the
-  administrators with `id` and `login`. The app keeps it with the backup, to
+  administrators with `id` and `login`, or null when the site can't read its users. The app keeps it with the backup, to
   name who gets that role back in a restore.
 - **`since`** (Unix time, optional) makes `backup-start` also answer `gained`:
   how many posts, media files, comments, orders and users came or changed since

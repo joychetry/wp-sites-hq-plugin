@@ -7,7 +7,7 @@
 . "$(dirname "$0")/backup-lib.sh"
 . "$(dirname "$0")/restore-lib.sh"
 FPM=${CM_FPM:-$(command -v php-fpm)} P=${SITE##*:} V=$WORK/servers A=''
-[[ -x $FPM ]] && command -v caddy podman >/dev/null || { echo "FAIL needs php-fpm (CM_FPM), caddy and podman"; exit 1; }
+if [[ ! -x $FPM ]] || ! command -v caddy podman >/dev/null; then echo 'FAIL needs php-fpm (CM_FPM), caddy and podman'; exit 1; fi
 mkdir -p "$V"
 CADDY=$((P + 1)) APACHE=$((P + 2)) CGI=$((P + 3))
 stop_fpm() { [[ -s $V/fpm.pid ]] || return 0; kill -QUIT "$(cat "$V/fpm.pid")"; while kill -0 "$(cat "$V/fpm.pid" 2>/dev/null)" 2>/dev/null; do sleep 0.1; done; rm -f "$V/fpm.pid"; }

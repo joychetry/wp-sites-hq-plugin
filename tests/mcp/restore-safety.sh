@@ -5,6 +5,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/backup-lib.sh"
 . "$(dirname "$0")/restore-lib.sh"
+names() { jq -r '[.[].login | select(IN("admin", "cm_thief", "cm_lower", "cm_boss"))] | sort | join(" ")'; } # other suites leave users behind
 door() { jq -r ".$1" "$RS_STATE"; }
 file() { echo "$SITE_ROOT/$(basename "$(door url)")"; }
 work() { echo "$CONTENT/wpshq-restore-$(door work)"; }
@@ -23,7 +24,7 @@ session stolen cm_thief cm-pass; session mine admin admin
 read -r _ ENDED_ID ENDED_PASS <<<"$(password)"; read -r _ KEPT_ID KEPT_PASS <<<"$(password)"; read -r _ LATER_ID LATER_PASS <<<"$(password)"
 check 'before: the sessions and passwords work' "$(inside stolen) $(inside mine) $(signs_in "admin:$ENDED_PASS") $(signs_in "admin:$KEPT_PASS")" 'in in 200 200'
 rs backup "$WORK/b" >/dev/null; PEOPLE=$(jq -c .start.people "$WORK/b/backup.json")
-check 'a backup notes who was an administrator then' "$(jq -r '[.admins[].login] | sort | join(" ")' <<<"$PEOPLE")" 'admin cm_lower cm_thief'
+check 'a backup notes who was an administrator then' "$(jq .admins <<<"$PEOPLE" | names)" 'admin cm_lower cm_thief'
 sleep 1.1; SINCE=$(date +%s); sleep 1.1
 revoke "$ENDED_ID"
 wpe 'require_once ABSPATH . "wp-admin/includes/user.php"; wp_delete_user(get_user_by("login", "cm_thief")->ID, 1); (new WP_User(0, "cm_lower"))->set_role("editor");' >/dev/null
@@ -32,7 +33,7 @@ wpe 'wp_insert_attachment(["post_title" => "New photo", "post_mime_type" => "ima
 read -r _ NEW_ID NEW_PASS <<<"$(password)"
 GAINED=$(bcallt backup-start "{\"since\":$SINCE,\"last_user\":$(jq .last <<<"$PEOPLE")}")
 check 'new media count, and who has an account now and none afterwards is named' "$(jq -c '[.gained.media, .gained.posts, .gained.users, .gained.admins]' <<<"$GAINED")" '[2,0,2,["cm_boss"]]'
-check 'the administrators of today are told too' "$(jq -r '[.people.admins[].login] | sort | join(" ")' <<<"$GAINED")" 'admin cm_boss'
+check 'the administrators of today are told too' "$(jq .people.admins <<<"$GAINED" | names)" 'admin cm_boss'
 rs_damage
 rs begin >/dev/null; rs send "$WORK/b" >/dev/null; rs switch >/dev/null; curl -s "$SITE/" >/dev/null
 check 'after a restore nobody is signed in any more, the thief least of all' "$(inside stolen) $(inside mine) $(sql "SELECT COUNT(*) FROM wp_usermeta WHERE meta_key = 'session_tokens'")" 'out out 0'
@@ -127,6 +128,7 @@ check 'and every name is as it was' "$(rs differs "$WORK/was" "$WORK/now" | jq -
 rs switch >/dev/null; W=$(work); cp "$W/site.php" "$WORK/site.php"
 printf K | dd of="$W/journal" conv=notrunc status=none; rm "$W/site.php"
 check 'cut off near its end, "keep" is never taken for an undo' "$(ask '{"do":"undo"}' | jq -r .error) $(rs keep) $(there "$W") $(there "$(file)")" 'gone {"done": true} gone gone'
+sql "DROP TABLE IF EXISTS wpshqn_${W: -32:8}_0" # really site.php goes after the tables
 rm -f "${SITE_ROOT:?}/cm-new-waf.php"
 ENDS=$(rs ends "$SITE_ROOT"); echo "ends: $ENDS"
 check 'wherever it is cut off: "undo" says it has ended, "keep" goes on, nothing is left' "$(jq -c '[.undo - ["ended", "gone"], .left, .points > 8]' <<<"$ENDS")" '[[],[],true]'
@@ -143,5 +145,6 @@ page() { curl -s -o "$WORK/page" -w '%{http_code}' "$SITE$1"; echo " $(sed "s#${
 WRONG=$(openssl rand -hex 16); MISSING=$(page "/wp-content/wpshq-missing-$WRONG/")
 check 'a wrong name looks like any missing page' "$([[ $(page "/wp-content/wpshq-restore-$WRONG/") == "$MISSING" && $(page "/wp-content/wpshq-restore-$WRONG/000001.part" | cut -d' ' -f1) == 404 && $MISSING == 404* ]] && echo same || echo other)" same
 rs keep >/dev/null
+check 'and nothing is left of all of them' "$(find "$SITE_ROOT" -name 'wpshq-restore-*' ! -name wpshq-restore-done.php; sql 'SHOW TABLES' | grep wpshq)" ''
 rs_clean; revoke_grant "$(jq -r .family <<<"$AI")"; for u in "$KEPT_ID" "$NEW_ID"; do revoke "$u"; done
 backup_done
