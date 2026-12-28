@@ -23,6 +23,8 @@ person cm_thief administrator; person cm_lower administrator; person cm_reader s
 session stolen cm_thief cm-pass; session mine admin admin
 read -r _ ENDED_ID ENDED_PASS <<<"$(password)"; read -r _ KEPT_ID KEPT_PASS <<<"$(password)"; read -r _ LATER_ID LATER_PASS <<<"$(password)"
 check 'before: the sessions and passwords work' "$(inside stolen) $(inside mine) $(signs_in "admin:$ENDED_PASS") $(signs_in "admin:$KEPT_PASS")" 'in in 200 200'
+# West of Greenwich, where the local date of a draft made now looks older than the backup.
+wpe 'update_option("timezone_string", "America/New_York"); update_option("cm_old_photo", wp_insert_attachment(["post_title" => "Old photo", "post_mime_type" => "image/png", "guid" => "z"], "2026/old.png")); update_option("cm_old_page", wp_insert_post(["post_type" => "page", "post_title" => "Old page", "post_status" => "publish"]));' >/dev/null
 rs backup "$WORK/b" >/dev/null; PEOPLE=$(jq -c .start.people "$WORK/b/backup.json")
 check 'a backup notes who was an administrator then' "$(jq .admins <<<"$PEOPLE" | names)" 'admin cm_lower cm_thief'
 sleep 1.1; SINCE=$(date +%s); sleep 1.1
@@ -33,6 +35,14 @@ wpe 'wp_insert_attachment(["post_title" => "New photo", "post_mime_type" => "ima
 read -r _ NEW_ID NEW_PASS <<<"$(password)"
 GAINED=$(bcallt backup-start "{\"since\":$SINCE,\"last_user\":$(jq .last <<<"$PEOPLE")}")
 check 'new media count, and who has an account now and none afterwards is named' "$(jq -c '[.gained.media, .gained.posts, .gained.users, .gained.admins]' <<<"$GAINED")" '[2,0,2,["cm_boss"]]'
+counted() { wpe "$1" >/dev/null; bcallt backup-start "{\"since\":$SINCE}" | jq -c '.gained | [.posts, .media, .changed]'; }
+check 'a new post counts as new' "$(counted 'wp_insert_post(["post_title" => "New", "post_status" => "publish"]);')" '[1,2,0]'
+check 'a new draft too, which has no date in UTC' "$(counted 'update_option("cm_draft", wp_insert_post(["post_title" => "New draft", "post_status" => "draft"]));')" '[2,2,0]'
+check 'and is still one new post when it is saved again' "$(counted 'wp_update_post(["ID" => get_option("cm_draft"), "post_content" => "more"]);')" '[2,2,0]'
+check 'and a post of a type a plugin made' "$(counted 'wp_insert_post(["post_type" => "cm_event", "post_title" => "Fair", "post_status" => "publish"]);')" '[3,2,0]'
+check 'a page that was there counts as changed' "$(counted 'wp_update_post(["ID" => get_option("cm_old_page"), "post_content" => "changed"]);')" '[3,2,1]'
+check 'and so does a media file' "$(counted 'wp_update_post(["ID" => get_option("cm_old_photo"), "post_title" => "Renamed"]);')" '[3,2,2]'
+check 'what WordPress makes itself counts as neither' "$(counted 'foreach (get_post_types(["_builtin" => true]) as $t) { if (!in_array($t, ["post", "page", "attachment"], true)) { wp_insert_post(["post_type" => $t, "post_title" => $t, "post_status" => "publish"]); } }') $(sql "SELECT COUNT(*) FROM wp_posts WHERE post_type = 'wp_global_styles' AND post_title = 'wp_global_styles'")" '[3,2,2] 1'
 check 'the administrators of today are told too' "$(jq .people.admins <<<"$GAINED" | names)" 'admin cm_boss'
 rs_damage
 rs begin >/dev/null; rs send "$WORK/b" >/dev/null; rs switch >/dev/null; curl -s "$SITE/" >/dev/null

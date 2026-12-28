@@ -176,11 +176,16 @@ They hand out `wp-config.php` and every row, so read this before changing them.
   administrators with `id` and `login`, or null when the site can't read its users. The app keeps it with the backup, to
   name who gets that role back in a restore.
 - **`since`** (Unix time, optional) makes `backup-start` also answer `gained`:
-  how many posts, media files, comments, orders and users came or changed since
-  then, and the administrators among those users. A restore of a backup from
-  that moment loses them. With `last_user`, the backup's `people.last`, users
-  are counted by number, whatever their date says. It also answers `ties`, as
-  `look` does below.
+  how many `posts` (pages and the post types of plugins too), `media` files,
+  `comments`, `orders` and `users` are new since then, the administrators among
+  those users (`admins`), and how many posts, pages and media files that were
+  there before were `changed`. The date of a post tells new from changed.
+  WordPress dates a draft anew each time it is saved, so a changed draft counts
+  as new. A restore of a backup from that moment loses all of it. Not counted
+  are what WordPress makes itself (menus, templates, styles, patterns, fonts,
+  revisions), and changes to orders, comments, users and settings.
+  With `last_user`, the backup's `people.last`, users are counted by number,
+  whatever their date says. It also answers `ties`, as `look` does below.
 
 ## Restoring
 

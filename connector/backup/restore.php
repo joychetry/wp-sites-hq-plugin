@@ -1355,15 +1355,20 @@ function wpshq_restore_stays( $c, $input ) {
 }
 
 /**
- * What the site gained since a moment: a restore, or undoing one, loses it. Posts that only changed count as well.
+ * What the site gained since a moment: a restore, or undoing one, loses it. What WordPress makes itself, such as menus,
+ * templates and styles, is no post to anybody and isn't counted; types of plugins and themes are.
+ *
+ * WordPress dates a draft anew each time it is saved, so an older one that was changed counts as new.
  *
  * @param mysqli $db    Connection.
  * @param array  $site  prefix, users and usermeta.
  * @param int    $since Unix time.
  * @param int    $last  The highest user id of that moment, when it is known: people can be imported with an older date.
- * @return array{posts: int, media: int, comments: int, orders: int, users: int, admins: string[]} Admins: those of the users.
+ * @return array{posts: int, media: int, changed: int, comments: int, orders: int, users: int, admins: string[]} Changed: posts,
+ *               pages and media files that were there before. Admins: those of the users.
  */
 function wpshq_restore_gained( $db, $site, $since, $last = 0 ) {
+	$ahead = wpshq_restore_clock( $db, $site, $since );
 	$since = "'" . gmdate( 'Y-m-d H:i:s', $since ) . "'";
 	$count = function ( $table, $where ) use ( $db ) {
 		try {
@@ -1373,10 +1378,18 @@ function wpshq_restore_gained( $db, $site, $since, $last = 0 ) {
 		}
 	};
 	$posts = $site['prefix'] . 'posts';
+	// A draft has no date in UTC, only one by the site's clock, and one that was saved only once was not even modified in UTC.
+	// The zero date isn't named: a strict server refuses it.
+	$saved = "IF(post_modified_gmt < '1000-01-01', post_modified - INTERVAL $ahead SECOND, post_modified_gmt) >= $since";
+	$ahead = "IF(post_modified_gmt < '1000-01-01', $ahead, TIMESTAMPDIFF(SECOND, post_modified_gmt, post_modified))";
+	$dated = "IF(post_date_gmt < '1000-01-01', post_date - INTERVAL $ahead SECOND, post_date_gmt) >= $since";
+	$media = "post_type = 'attachment' AND $saved";
+	$post  = "$saved AND post_status NOT IN ('auto-draft', 'inherit') AND post_type NOT IN ('attachment', 'revision', 'nav_menu_item', 'custom_css', 'customize_changeset', 'oembed_cache', 'user_request', 'wp_block', 'wp_template', 'wp_template_part', 'wp_global_styles', 'wp_navigation', 'wp_font_family', 'wp_font_face', 'shop_order', 'shop_order_refund', 'shop_order_placehold', 'scheduled-action')";
 	$new   = "user_registered >= $since" . ( $last > 0 ? ' OR ID > ' . (int) $last : '' );
 	return array(
-		'posts'    => $count( $posts, "post_modified_gmt >= $since AND post_status NOT IN ('auto-draft', 'inherit') AND post_type NOT IN ('revision', 'shop_order', 'shop_order_refund', 'shop_order_placehold', 'scheduled-action', 'customize_changeset', 'oembed_cache', 'attachment')" ),
-		'media'    => $count( $posts, "post_type = 'attachment' AND post_modified_gmt >= $since" ),
+		'posts'    => $count( $posts, "$post AND $dated" ),
+		'media'    => $count( $posts, "$media AND $dated" ),
+		'changed'  => $count( $posts, "(($post) OR ($media)) AND ($dated) IS NOT TRUE" ),
 		'comments' => $count( $site['prefix'] . 'comments', "comment_date_gmt >= $since AND comment_type IN ('', 'comment', 'review', 'pingback', 'trackback')" ),
 		// WooCommerce keeps orders in one of two places, or in both.
 		'orders'   => max(
@@ -1386,6 +1399,27 @@ function wpshq_restore_gained( $db, $site, $since, $last = 0 ) {
 		'users'    => $count( $site['users'], $new ),
 		'admins'   => array_column( wpshq_restore_administrators( $db, $site, $new ), 'login' ),
 	);
+}
+
+/**
+ * How many seconds the site's clock is ahead of UTC at a moment.
+ *
+ * @param mysqli $db   Connection.
+ * @param array  $site prefix.
+ * @param int    $at   Unix time.
+ * @return int
+ */
+function wpshq_restore_clock( $db, $site, $at ) {
+	try {
+		$rows = wpshq_backup_query( $db, 'SELECT option_name, option_value FROM ' . wpshq_backup_name( $site['prefix'] . 'options' ) . " WHERE option_name IN ('timezone_string', 'gmt_offset')" );
+		$set  = array_column( $rows->fetch_all(), 1, 0 );
+		if ( ! empty( $set['timezone_string'] ) ) {
+			return ( new DateTimeZone( $set['timezone_string'] ) )->getOffset( new DateTime( '@' . (int) $at ) );
+		}
+		return (int) ( (float) ( $set['gmt_offset'] ?? 0 ) * 3600 );
+	} catch ( Exception $e ) {
+		return 0; // No such table, or a zone PHP doesn't know.
+	}
 }
 
 /**

@@ -50,7 +50,7 @@ sql "UPDATE wp_cm_ai_log SET status = 'used' WHERE ability = 'classic-monks/x'"
 NEW=$(connect admin admin 'New agent' -d scope=read -d 'toolsets[]=site')
 bk call backup-start '{}' >/dev/null; curl -s "$SITE/" >/dev/null; snap damaged
 check 'the site is really damaged' "$(differs original damaged | wc -w)" '!0'
-check 'what the site gained is counted before anything is sent' "$(bcallt backup-start "{\"since\":$SINCE}" | jq -c .gained)" '{"posts":2,"media":0,"comments":1,"orders":0,"users":1,"admins":[]}'
+check 'what the site gained is counted before anything is sent' "$(bcallt backup-start "{\"since\":$SINCE}" | jq -c .gained)" '{"posts":1,"media":0,"changed":1,"comments":1,"orders":0,"users":1,"admins":[]}'
 rs begin >/dev/null; LOOK=$(ask '{"do":"look"}')
 check 'look says what the server is like' "$(jq -c '[.rename, .not_writable, .other_disk, .updating, .url, (.free > 1000), (.php | length > 2)]' <<<"$LOOK")" "[true,[],[],false,\"$SITE\",true,true]"
 SENT=$(rs send "$WORK/b"); echo "sent: $SENT"
@@ -77,7 +77,7 @@ check 'an MCP password ended since stays ended' "$(code -u "admin:$OLD_PASS" -H 
 check "one of an administrator who is an editor now gains nothing" "$(works "$(token "$DEMOTED")")" refused
 check 'a used approval is not there again, nor an allowance' "$(sql "$APPROVED") $(sql "SELECT COUNT(*) FROM wp_options WHERE option_name LIKE 'cm\\_ai\\_similar\\_%'")" 'expired 0'
 wpe "wp_insert_comment(['comment_post_ID' => get_option('cm_rs_post'), 'comment_content' => 'since the switch']);" >/dev/null
-check 'rows written since the switch are named before an undo' "$(ask '{"do":"state"}' | jq -c '[.phase, .gained]')" '["S",{"posts":0,"media":0,"comments":1,"orders":0,"users":0,"admins":[]}]'
+check 'rows written since the switch are named before an undo' "$(ask '{"do":"state"}' | jq -c '[.phase, .gained]')" '["S",{"posts":0,"media":0,"changed":0,"comments":1,"orders":0,"users":0,"admins":[]}]'
 check 'the state is no secret but the restore can not start twice' "$(rs begin)" '~cm_restore_open'
 
 # --- Undo
