@@ -25,6 +25,8 @@ rs begin >/dev/null; curl -s "$SITE/" >/dev/null; snap before
 S="X-WPSHQ-Restore: $(door secret)" U=$(door url) Q='{"do":"state"}'
 check 'the secret opens it' "$(ask "$Q" | jq -r .phase)" 0
 check 'the plugin holds no open one' "$(say -H "$S" -d "$Q" "$SITE/wp-content/plugins/wp-sites-hq/connector/backup/restore.php")" '404 0'
+head_of() { curl -s -D - -o /dev/null "$@" | tr -d '\r' | grep -v '^Date'; }
+check 'its 404 is the one of a restore file' "$(head_of -d "$Q" "$SITE/wp-content/plugins/wp-sites-hq/connector/backup/restore.php")" "$(head_of -d "$Q" "$U")"
 check 'GET, HEAD and PUT: nobody there' "$(say -H "$S" "$U") $(curl -s -I -H "$S" "$U" | head -1 | grep -o 404) $(say -X PUT -H "$S" -d "$Q" "$U")" '404 0 404 404 0'
 check 'no secret, an empty one, in the address, as a form or a cookie' "$(say -d "$Q" "$U") $(say -H 'X-WPSHQ-Restore;' -d "$Q" "$U") $(say -d "$Q" "$U?X-WPSHQ-Restore=$(door secret)") $(say -d "X-WPSHQ-Restore=$(door secret)" "$U") $(say -b "X-WPSHQ-Restore=$(door secret)" -d "$Q" "$U")" '404 0 404 0 404 0 404 0 404 0'
 check 'the hash of the secret is not the secret' "$(say -H "X-WPSHQ-Restore: $(printf %s "$(door secret)" | sha256sum | cut -d' ' -f1)" -d "$Q" "$U")" '404 0'
@@ -58,6 +60,10 @@ check 'after its end time it deletes itself, whoever asks' "$(say "$(door url)")
 begin_with() { bcallt restore-begin "$(jq -cn --arg n "${1:-wpshq-restore-$(openssl rand -hex 16).php}" --arg s "${2:-$(openssl rand -hex 32)}" --argjson e "${3:-$(($(date +%s) + 3600))}" --arg w "${4:-$(openssl rand -hex 16)}" '{name: $n, secret_sha256: $s, expires_at: $e, work: $w}')" | jq -r '.code // "begun"'; }
 check 'longer than a day, in the past, other names, no hash' "$(begin_with '' '' $(($(date +%s) + 90000))) $(begin_with '' '' 1000) $(begin_with evil.php) $(begin_with ../wpshq-restore-0123456789abcdef0123456789abcdef.php) $(begin_with $'wpshq-restore-0123456789abcdef0123456789abcdef.php\n') $(begin_with '' "';phpinfo();//") $(begin_with '' '' '' ../../x)" 'cm_restore_time cm_restore_time ability_invalid_input ability_invalid_input cm_restore_input ability_invalid_input ability_invalid_input'
 check 'and none of that left a file' "$(find "$SITE_ROOT" "$CONTENT" -maxdepth 1 -name '*restore*' | wc -l)" 1 # the working folder
+OWN=$CONTENT/plugins/wp-sites-hq/connector/backup/restore.php; cp -p "$OWN" "$WORK/own.php"
+sed -i '0,/^\thttp_response_code( 404 );/s//\thttp_response_code( 410 );/' "$OWN"; CHANGED=$(begin_with '' '' '' "$(door work)")
+cp -p "$WORK/own.php" "$OWN"; sed -i 's/$/\r/' "$OWN"; CRLF=$(begin_with '' '' '' "$(door work)"); cp -p "$WORK/own.php" "$OWN"
+check 'a guard that can not be left out: no file that never answers' "$CHANGED $CRLF $(find "$SITE_ROOT" -maxdepth 1 -name 'wpshq-restore-*' | wc -l)" 'cm_not_writable cm_not_writable 0'
 check 'a second restore waits for the first' "$(begin_with)" cm_restore_open
 
 # --- Paths, the same list as for reading. "gone" would move a file away, "file" would write one.

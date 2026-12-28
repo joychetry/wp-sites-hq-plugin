@@ -3,8 +3,8 @@
  * WP Sites HQ connector: the restore file.
  *
  * restore-begin (begin.php) writes a copy of this file into the site's WordPress folder with the three values below filled
- * in. The copy runs without WordPress and includes nothing: a restore replaces WordPress itself. It answers the WP Sites HQ
- * app alone, which knows a secret this file only has the hash of. To everybody else it is not there.
+ * in and without the guard. The copy runs without WordPress and includes nothing: a restore replaces WordPress itself. It
+ * answers the WP Sites HQ app alone, which knows a secret this file only has the hash of. To everybody else it is not there.
  *
  * Until "switch" nothing of the site changes: files wait as .part files in the working folder, rows in tables of their own.
  * The switch only renames, and keeps what was there, so "undo" is the same steps backwards. What is where on the disk and in
@@ -21,6 +21,14 @@
 // phpcs:disable WordPress.DB.RestrictedFunctions, WordPress.DB.RestrictedClasses -- no $wpdb here
 // phpcs:disable WordPress.Security.EscapeOutput.ExceptionNotEscaped -- codes for the app, sent as JSON
 // phpcs:disable Universal.Files.SeparateFunctionsFromOO -- one file that includes nothing
+
+// The plugin's own copy is not there for anybody. In the copy restore-begin writes these lines are left out.
+if ( ! defined( 'ABSPATH' ) ) {
+	header( 'Cache-Control: no-store' );
+	header_remove( 'X-Powered-By' );
+	http_response_code( 404 );
+	exit;
+}
 
 // Filled in by restore-begin. Without them this file answers nothing.
 const WPSHQ_RESTORE_SECRET  = ''; // SHA-256 of the secret.
@@ -315,8 +323,8 @@ final class WPSHQ_Restore_Stop extends Exception {
  * @param int    $ends  When this file is to go.
  */
 function wpshq_restore_door( $known, $ends ) {
-	error_reporting( 0 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions, WordPress.PHP.DevelopmentFunctions -- a warning would show paths
-	ini_set( 'display_errors', '0' ); // phpcs:ignore WordPress.PHP.IniSet -- as above
+	error_reporting( 0 ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions, WordPress.PHP.DevelopmentFunctions, PluginCheck.CodeAnalysis.PHPErrorReporting -- a warning would show paths
+	ini_set( 'display_errors', '0' ); // phpcs:ignore WordPress.PHP.IniSet, Squiz.PHP.DiscouragedFunctions, PluginCheck.CodeAnalysis.PHPErrorReporting -- as above
 	ignore_user_abort( true ); // A step finishes even if the app goes away.
 	header( 'Cache-Control: no-store' );
 	header_remove( 'X-Powered-By' );
@@ -341,10 +349,10 @@ function wpshq_restore_door( $known, $ends ) {
 		}
 		wpshq_restore_no();
 	}
-	if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) || ( ! empty( $site['https'] ) && ! wpshq_restore_is_https() ) ) {
+	if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) || ( ! empty( $site['https'] ) && ! wpshq_restore_is_https() ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- there is no WordPress here, and it is only compared
 		wpshq_restore_no();
 	}
-	$body  = (int) ( $_SERVER['CONTENT_LENGTH'] ?? 0 ) > WPSHQ_RESTORE_BODY ? '' : (string) file_get_contents( 'php://input', false, null, 0, WPSHQ_RESTORE_BODY + 1 );
+	$body  = (int) ( $_SERVER['CONTENT_LENGTH'] ?? 0 ) > WPSHQ_RESTORE_BODY ? '' : (string) file_get_contents( 'php://input', false, null, 0, WPSHQ_RESTORE_BODY + 1 ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- there is no WordPress here, and it is cast to a number
 	$input = strlen( $body ) > WPSHQ_RESTORE_BODY ? null : json_decode( $body, true );
 	unset( $body );
 	header( 'Content-Type: application/json' );
@@ -374,7 +382,7 @@ function wpshq_restore_is_https() {
 			return true;
 		}
 	}
-	return '443' === (string) ( $_SERVER['SERVER_PORT'] ?? '' );
+	return '443' === (string) ( $_SERVER['SERVER_PORT'] ?? '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- there is no WordPress here, and it is only compared
 }
 
 /**
