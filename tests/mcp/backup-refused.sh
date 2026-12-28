@@ -176,7 +176,8 @@ if [[ -n $NET ]]; then
     check 'sub-site: the sign-in works'       "$(srpc tools/list '{}')" '~"name":"create-login-link"'
     check 'sub-site: it does not see them'    "$(names "$(srpc tools/list '{}')")" ''
     for t in "${TOOLS[@]}"; do
-        check "$t: on a sub-site" "$(srpc tools/call "{\"name\":\"$t\",\"arguments\":${ARGS[$t]}}" | jq -c '.result.structuredContent | [.code, .error]')" "[\"cm_network_site\",\"This is one site in a network. Back it up from ${SITE#*://}.\"]"
+        what='Back it up'; [[ $t == restore-begin ]] && what='Restore it'
+        check "$t: on a sub-site" "$(srpc tools/call "{\"name\":\"$t\",\"arguments\":${ARGS[$t]}}" | jq -c '.result.structuredContent | [.code, .error]')" "[\"cm_network_site\",\"This is one site in a network. $what from ${SITE#*://}.\"]"
     done
     # Administrator of the main site, but not of the network.
     wpe "(new WP_User(0, 'cm_bk'))->set_role('administrator');" >/dev/null

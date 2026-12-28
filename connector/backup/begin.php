@@ -41,18 +41,15 @@ function wpshq_restore_about_site() {
 	// phpcs:ignore Universal.Operators.StrictComparisons -- the order doesn't matter
 	$plain = ! $flags && wpshq_restore_config( $config ) == $login;
 	return array(
-		'url'      => home_url(),
-		'https'    => ! wpshq_restore_is_local( home_url() ),
-		'roots'    => $roots,
-		'places'   => wpshq_backup_places(),
-		'config'   => $config,
+		'url'    => home_url(),
+		'https'  => ! wpshq_restore_is_local( home_url() ),
+		'roots'  => $roots,
+		'places' => wpshq_backup_places(),
+		'config' => $config,
 		// Only when wp-config.php doesn't spell it out.
-		'db'       => $plain ? null : $login + array( 'flags' => $flags ),
-		'prefix'   => $wpdb->base_prefix,
-		'users'    => $wpdb->users,
-		'usermeta' => $wpdb->usermeta,
-		'others'   => $others,
-	);
+		'db'     => $plain ? null : $login + array( 'flags' => $flags ),
+		'others' => $others,
+	) + wpshq_backup_whose();
 }
 
 add_action( 'wp_abilities_api_init', 'wpshq_register_restore_abilities' );
@@ -96,9 +93,6 @@ function wpshq_execute_restore_begin( $input ) {
 	$no = function ( $code, $message ) {
 		return new WP_Error( $code, $message, array( 'status' => 400 ) );
 	};
-	if ( is_multisite() ) {
-		return $no( 'cm_restore_network', __( 'A network of sites can\'t be restored from WP Sites HQ yet.', 'wp-sites-hq' ) );
-	}
 	// The schema says the same; "$" there lets a line feed through.
 	if ( ! preg_match( '/^wpshq-restore-[0-9a-f]{32}\.php$/D', $input['name'] ) || ! preg_match( '/^[0-9a-f]{64}$/D', $input['secret_sha256'] ) || ! preg_match( '/^[0-9a-f]{32}$/D', $input['work'] ) ) {
 		return $no( 'cm_restore_input', __( 'That is not how the app asks for a restore.', 'wp-sites-hq' ) );
@@ -184,11 +178,18 @@ function wpshq_restore_doors() {
 }
 
 /**
- * The daily event that cleans up after a restore nobody ended.
+ * The daily event that cleans up after a restore nobody ended. On a network it is the main site's, whichever was asked for.
  */
 function wpshq_restore_schedule() {
+	$other = is_multisite() && ! is_main_site();
+	if ( $other ) {
+		switch_to_blog( get_main_site_id() );
+	}
 	if ( ! wp_next_scheduled( 'wpshq_restore_prune' ) ) {
 		wp_schedule_event( time() + DAY_IN_SECONDS, 'daily', 'wpshq_restore_prune' );
+	}
+	if ( $other ) {
+		restore_current_blog();
 	}
 }
 

@@ -110,6 +110,7 @@ function wpshq_connector_uninstall( $self ) {
 			delete_option( 'cm_ai_log_db_version' );
 			delete_option( 'cm_mcp_enabled' );
 			wp_clear_scheduled_hook( 'wpshq_kept_prune' );
+			wp_clear_scheduled_hook( 'wpshq_restore_prune' );
 		}
 		if ( $site_id ) {
 			restore_current_blog();

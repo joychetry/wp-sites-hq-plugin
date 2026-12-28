@@ -1436,21 +1436,28 @@ function wpshq_restore_progress( $c ) {
  * The plan's tables: 1, 2, 3 and so on, each this site's own.
  *
  * @param array $c Context.
- * @return array<int, array{name: string, gone: bool}> Gone: it is not in the backup and is moved out of the way.
+ * @return array<int, array{name: string, gone: bool, made: bool}> Gone: it is not in the backup and is moved out of the way.
+ *         Made: that would end the sign-ins of a site that stays, so the switch makes a new one for them.
  * @throws WPSHQ_Restore_Stop When one is not this site's.
  */
 function wpshq_restore_tables( $c ) {
 	$text = @file_get_contents( wpshq_restore_kept( $c, 'tables', 'part' ) );
 	$list = false === $text ? array() : json_decode( $text, true );
+	$list = is_array( $list ) ? $list : array( null );
+	$gone = array_column( array_filter( $list, fn( $entry ) => ! empty( $entry['gone'] ) ), 'name' );
 	$out  = array();
-	foreach ( is_array( $list ) ? $list : array( null ) as $entry ) {
+	foreach ( $list as $entry ) {
 		$name = $entry['name'] ?? null;
 		if ( ! is_string( $name ) || '' === $name || strlen( $name ) > 256 || in_array( $name, array_column( $out, 'name' ), true ) || ! wpshq_restore_site_tables( $c['site'], array( $name ) ) ) {
 			throw new WPSHQ_Restore_Stop( 'not_allowed', is_string( $name ) ? $name : '' );
 		}
+		$goes = ! empty( $entry['gone'] );
+		$made = $goes && wpshq_backup_is_sign_ins( $name ) && ! in_array( substr( $name, 0, -strlen( 'cm_mcp_oauth_tokens' ) ) . 'options', $gone, true );
+
 		$out[ count( $out ) + 1 ] = array(
 			'name' => $name,
-			'gone' => ! empty( $entry['gone'] ) && ! wpshq_backup_is_sign_ins( $name ),
+			'gone' => $goes && ! $made,
+			'made' => $made,
 		);
 	}
 	return $out;
@@ -1788,20 +1795,19 @@ function wpshq_restore_stays( $c, $input ) {
 
 /**
  * What the site gained since a moment: a restore, or undoing one, loses it. What WordPress makes itself, such as menus,
- * templates and styles, is no post to anybody and isn't counted; types of plugins and themes are.
+ * templates and styles, is no post to anybody and isn't counted; types of plugins and themes are. Of a network: of all its
+ * sites.
  *
  * WordPress dates a draft anew each time it is saved, so an older one that was changed counts as new.
  *
  * @param mysqli $db    Connection.
- * @param array  $site  prefix, users and usermeta.
+ * @param array  $site  prefix, users, usermeta and multisite.
  * @param int    $since Unix time.
  * @param int    $last  The highest user id of that moment, when it is known: people can be imported with an older date.
  * @return array{posts: int, media: int, changed: int, comments: int, orders: int, users: int, admins: string[]} Changed: posts,
  *               pages and media files that were there before. Admins: those of the users.
  */
 function wpshq_restore_gained( $db, $site, $since, $last = 0 ) {
-	$ahead = wpshq_restore_clock( $db, $site, $since );
-	$since = "'" . gmdate( 'Y-m-d H:i:s', $since ) . "'";
 	$count = function ( $table, $where ) use ( $db ) {
 		try {
 			return (int) wpshq_backup_query( $db, 'SELECT COUNT(*) FROM ' . wpshq_backup_name( $table ) . ' WHERE ' . $where )->fetch_row()[0];
@@ -1809,7 +1815,33 @@ function wpshq_restore_gained( $db, $site, $since, $last = 0 ) {
 			return 0; // Not every site has every table.
 		}
 	};
-	$posts = $site['prefix'] . 'posts';
+	$out   = array_fill_keys( array( 'posts', 'media', 'changed', 'comments', 'orders' ), 0 );
+	// shortcut: a few queries for each site of a network, in one request; count over several requests if one has thousands.
+	foreach ( wpshq_restore_prefixes( $site, array_keys( wpshq_restore_there( $db ) ) ) as $prefix ) {
+		foreach ( wpshq_restore_gained_by( $db, $prefix, $since, $count ) as $what => $n ) {
+			$out[ $what ] += $n;
+		}
+	}
+	$new = 'user_registered >= ' . "'" . gmdate( 'Y-m-d H:i:s', $since ) . "'" . ( $last > 0 ? ' OR ID > ' . (int) $last : '' );
+	return $out + array(
+		'users'  => $count( $site['users'], $new ),
+		'admins' => array_column( wpshq_restore_administrators( $db, $site, $new ), 'login' ),
+	);
+}
+
+/**
+ * The part of wpshq_restore_gained() that each site of a network has for itself.
+ *
+ * @param mysqli   $db     Connection.
+ * @param string   $prefix The site's prefix.
+ * @param int      $since  Unix time.
+ * @param callable $count  Rows of a table.
+ * @return array<string, int>
+ */
+function wpshq_restore_gained_by( $db, $prefix, $since, $count ) {
+	$ahead = wpshq_restore_clock( $db, $prefix, $since );
+	$since = "'" . gmdate( 'Y-m-d H:i:s', $since ) . "'";
+	$posts = $prefix . 'posts';
 	// A draft has no date in UTC, only one by the site's clock, and one that was saved only once was not even modified in UTC.
 	// The zero date isn't named: a strict server refuses it.
 	$saved = "IF(post_modified_gmt < '1000-01-01', post_modified - INTERVAL $ahead SECOND, post_modified_gmt) >= $since";
@@ -1817,33 +1849,47 @@ function wpshq_restore_gained( $db, $site, $since, $last = 0 ) {
 	$dated = "IF(post_date_gmt < '1000-01-01', post_date - INTERVAL $ahead SECOND, post_date_gmt) >= $since";
 	$media = "post_type = 'attachment' AND $saved";
 	$post  = "$saved AND post_status NOT IN ('auto-draft', 'inherit') AND post_type NOT IN ('attachment', 'revision', 'nav_menu_item', 'custom_css', 'customize_changeset', 'oembed_cache', 'user_request', 'wp_block', 'wp_template', 'wp_template_part', 'wp_global_styles', 'wp_navigation', 'wp_font_family', 'wp_font_face', 'shop_order', 'shop_order_refund', 'shop_order_placehold', 'scheduled-action')";
-	$new   = "user_registered >= $since" . ( $last > 0 ? ' OR ID > ' . (int) $last : '' );
 	return array(
 		'posts'    => $count( $posts, "$post AND $dated" ),
 		'media'    => $count( $posts, "$media AND $dated" ),
 		'changed'  => $count( $posts, "(($post) OR ($media)) AND ($dated) IS NOT TRUE" ),
-		'comments' => $count( $site['prefix'] . 'comments', "comment_date_gmt >= $since AND comment_type IN ('', 'comment', 'review', 'pingback', 'trackback')" ),
+		'comments' => $count( $prefix . 'comments', "comment_date_gmt >= $since AND comment_type IN ('', 'comment', 'review', 'pingback', 'trackback')" ),
 		// WooCommerce keeps orders in one of two places, or in both.
 		'orders'   => max(
 			$count( $posts, "post_type = 'shop_order' AND post_date_gmt >= $since AND post_status <> 'auto-draft'" ),
-			$count( $site['prefix'] . 'wc_orders', "type = 'shop_order' AND date_created_gmt >= $since AND status <> 'auto-draft'" )
+			$count( $prefix . 'wc_orders', "type = 'shop_order' AND date_created_gmt >= $since AND status <> 'auto-draft'" )
 		),
-		'users'    => $count( $site['users'], $new ),
-		'admins'   => array_column( wpshq_restore_administrators( $db, $site, $new ), 'login' ),
 	);
+}
+
+/**
+ * The prefixes of a site: its own, and on a network that of each other site, by the tables there are.
+ *
+ * @param array    $site  prefix and multisite.
+ * @param string[] $names Tables, quoted or not.
+ * @return string[]
+ */
+function wpshq_restore_prefixes( $site, $names ) {
+	$out = array( $site['prefix'] );
+	foreach ( empty( $site['multisite'] ) ? array() : $names as $name ) {
+		if ( preg_match( '/^`?(' . preg_quote( $site['prefix'], '/' ) . '\d+_)options`?$/D', (string) $name, $found ) ) {
+			$out[] = $found[1];
+		}
+	}
+	return $out;
 }
 
 /**
  * How many seconds the site's clock is ahead of UTC at a moment.
  *
- * @param mysqli $db   Connection.
- * @param array  $site prefix.
- * @param int    $at   Unix time.
+ * @param mysqli $db     Connection.
+ * @param string $prefix The site's prefix.
+ * @param int    $at     Unix time.
  * @return int
  */
-function wpshq_restore_clock( $db, $site, $at ) {
+function wpshq_restore_clock( $db, $prefix, $at ) {
 	try {
-		$rows = wpshq_backup_query( $db, 'SELECT option_name, option_value FROM ' . wpshq_backup_name( $site['prefix'] . 'options' ) . " WHERE option_name IN ('timezone_string', 'gmt_offset')" );
+		$rows = wpshq_backup_query( $db, 'SELECT option_name, option_value FROM ' . wpshq_backup_name( $prefix . 'options' ) . " WHERE option_name IN ('timezone_string', 'gmt_offset')" );
 		$set  = array_column( $rows->fetch_all(), 1, 0 );
 		if ( ! empty( $set['timezone_string'] ) ) {
 			return ( new DateTimeZone( $set['timezone_string'] ) )->getOffset( new DateTime( '@' . (int) $at ) );
@@ -1855,42 +1901,79 @@ function wpshq_restore_clock( $db, $site, $at ) {
 }
 
 /**
- * Who may manage the site. Read from the tables: a plugin that hides a user from WordPress' lists can't hide one here.
+ * Who may manage the site; of a network: those who may manage it, and the administrators of each of its sites. Read from the
+ * tables: a plugin that hides a user from WordPress' lists can't hide one here.
  *
  * @param mysqli $db    Connection.
- * @param array  $site  prefix, users and usermeta.
+ * @param array  $site  prefix, users, usermeta and multisite.
  * @param string $where Of which users.
  * @return array<int, array{id: int, login: string}>
  */
 function wpshq_restore_administrators( $db, $site, $where = '1' ) {
-	$names = array_map( 'wpshq_backup_name', $site );
-	$caps  = wpshq_backup_quote( $site['prefix'] . 'capabilities' );
+	$users = wpshq_backup_name( $site['users'] );
+	$meta  = wpshq_backup_name( $site['usermeta'] );
+	$there = wpshq_restore_there( $db );
 	$out   = array();
+	foreach ( wpshq_restore_prefixes( $site, array_keys( $there ) ) as $prefix ) {
+		$caps = wpshq_backup_quote( $prefix . 'capabilities' );
+		try {
+			$roles = wpshq_restore_roles( $db, $prefix, wpshq_backup_name( $prefix . 'options' ) );
+			// Most people of a shop are customers: only those whose value has the word of a role or right that counts are read.
+			$words = array( 'manage_options' );
+			foreach ( $roles as $role => $can ) {
+				if ( ! empty( $can['manage_options'] ) ) {
+					$words[] = (string) $role;
+				}
+			}
+			$like = array();
+			foreach ( $words as $word ) {
+				$like[] = 'INSTR(meta_value, ' . wpshq_backup_quote( $word ) . ')';
+			}
+			$rows = wpshq_backup_query( $db, "SELECT ID, user_login, meta_value FROM $users JOIN $meta ON user_id = ID WHERE meta_key = $caps AND (" . implode( ' OR ', $like ) . ") AND ($where) ORDER BY ID" );
+			foreach ( $rows->fetch_all() as list( $id, $login, $has ) ) {
+				$has = @unserialize( (string) $has, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- how WordPress stores them; no classes
+				if ( isset( wpshq_restore_caps( $roles, is_array( $has ) ? $has : array() )['manage_options'] ) ) {
+					$out[ (int) $id ] = (string) $login;
+				}
+			}
+		} catch ( RuntimeException $e ) {
+			continue; // As above.
+		}
+	}
+	$super = array_map( 'wpshq_backup_quote', array_map( 'strval', array_keys( wpshq_restore_super( $db, $site, $there ) ) ) );
 	try {
-		$roles = wpshq_restore_roles( $db, $site, array( 'options' => wpshq_backup_name( $site['prefix'] . 'options' ) ) );
-		// Most people of a shop are customers: only those whose value has the word of a role or right that counts are read.
-		$words = array( 'manage_options' );
-		foreach ( $roles as $role => $can ) {
-			if ( ! empty( $can['manage_options'] ) ) {
-				$words[] = (string) $role;
-			}
-		}
-		$like = array();
-		foreach ( $words as $word ) {
-			$like[] = 'INSTR(meta_value, ' . wpshq_backup_quote( $word ) . ')';
-		}
-		$rows = wpshq_backup_query( $db, "SELECT ID, user_login, meta_value FROM $names[users] JOIN $names[usermeta] ON user_id = ID WHERE meta_key = $caps AND (" . implode( ' OR ', $like ) . ") AND ($where) ORDER BY ID" );
-		foreach ( $rows->fetch_all() as list( $id, $login, $has ) ) {
-			$has = @unserialize( (string) $has, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- how WordPress stores them; no classes
-			if ( isset( wpshq_restore_caps( $roles, is_array( $has ) ? $has : array() )['manage_options'] ) ) {
-				$out[] = array(
-					'id'    => (int) $id,
-					'login' => (string) $login,
-				);
-			}
+		foreach ( $super ? wpshq_backup_query( $db, "SELECT ID, user_login FROM $users WHERE user_login IN (" . implode( ', ', $super ) . ") AND ($where)" )->fetch_all() : array() as list( $id, $login ) ) {
+			$out[ (int) $id ] = (string) $login;
 		}
 	} catch ( RuntimeException $e ) {
-		return array(); // As above.
+		return array();
+	}
+	ksort( $out );
+	return array_map(
+		fn( $id, $login ) => array(
+			'id'    => $id,
+			'login' => $login,
+		),
+		array_keys( $out ),
+		$out
+	);
+}
+
+/**
+ * Who may manage a network, by login. They have every right on all of its sites. A list in wp-config.php isn't seen here.
+ *
+ * @param mysqli              $db    Connection.
+ * @param array               $site  prefix and multisite.
+ * @param array<string, true> $there From wpshq_restore_there().
+ * @param string|null         $table Another table than the one in use, quoted.
+ * @return array<string, true>
+ */
+function wpshq_restore_super( $db, $site, $there, $table = null ) {
+	$table = $table ?? wpshq_backup_name( $site['prefix'] . 'sitemeta' );
+	$out   = array();
+	foreach ( ! empty( $site['multisite'] ) && isset( $there[ $table ] ) ? wpshq_backup_query( $db, "SELECT meta_value FROM $table WHERE meta_key = 'site_admins'" )->fetch_all() : array() as list( $list ) ) {
+		$list = @unserialize( (string) $list, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- as above
+		$out += array_fill_keys( array_filter( is_array( $list ) ? $list : array(), 'is_string' ), true );
 	}
 	return $out;
 }
@@ -2111,7 +2194,9 @@ function wpshq_restore_ready( $c ) {
 	}
 	$loaded = $tables ? array_column( wpshq_backup_query( $db, 'SELECT t FROM ' . wpshq_restore_table( $c, 'n', 0 ) . ' WHERE state = 2' )->fetch_all(), 0 ) : array();
 	foreach ( $tables as $i => $table ) {
-		if ( ! $table['gone'] && ! in_array( (string) $i, $loaded, true ) ) {
+		if ( $table['made'] ) {
+			wpshq_backup_query( $db, 'CREATE TABLE IF NOT EXISTS ' . wpshq_restore_table( $c, 'n', $i ) . ' LIKE ' . wpshq_backup_name( $table['name'] ) );
+		} elseif ( ! $table['gone'] && ! in_array( (string) $i, $loaded, true ) ) {
 			throw new WPSHQ_Restore_Stop( 'missing_part', $table['name'] );
 		}
 	}
@@ -2716,9 +2801,37 @@ function wpshq_restore_settle( $c ) {
 }
 
 /**
+ * What takes the place of what: the tables in use, and those that will be after the switch, or after the undo.
+ *
+ * @param array   $c      Context.
+ * @param array[] $tables From wpshq_restore_tables().
+ * @param bool    $back   To the old tables.
+ * @return array{0: array<string, string>, 1: array<string, string>} Name => quoted name; without those that don't exist.
+ */
+function wpshq_restore_before_after( $c, $tables, $back ) {
+	$there = wpshq_restore_there( $c['db'] );
+	$live  = array();
+	foreach ( array_keys( $there ) as $quoted ) {
+		$live[ str_replace( '``', '`', substr( $quoted, 1, -1 ) ) ] = $quoted;
+	}
+	$next = $live;
+	foreach ( $tables as $i => $table ) {
+		$to = wpshq_restore_table( $c, $back ? 'o' : 'n', $i );
+		unset( $next[ $table['name'] ] );
+		if ( isset( $there[ $to ] ) ) {
+			$next[ $table['name'] ] = $to;
+		}
+	}
+	return array( $live, $next );
+}
+
+/**
  * Takes the connections of apps along to the database that comes in: from the one the site uses now, never from a backup.
  * A connection that was ended since the backup stays ended, one that is in use goes on, and none gains rights with a role
  * from another day. Runs again without a change when it was cut off.
+ *
+ * What a connection may do is in its user's details, one table for a whole network. The sign-ins themselves, the approvals
+ * and the options are each site's own.
  *
  * @param array   $c      Context.
  * @param array[] $tables From wpshq_restore_tables().
@@ -2726,79 +2839,148 @@ function wpshq_restore_settle( $c ) {
  * @throws WPSHQ_Restore_Stop When it can't be noted which passwords came in.
  */
 function wpshq_restore_carry( $c, $tables, $back ) {
-	$db    = $c['db'];
-	$site  = $c['site'];
-	$there = wpshq_restore_there( $db );
-	$into  = array();
-	foreach ( $tables as $i => $table ) {
-		$to = wpshq_restore_table( $c, $back ? 'o' : 'n', $i );
-		if ( isset( $there[ $to ] ) && isset( $there[ wpshq_backup_name( $table['name'] ) ] ) ) {
-			$into[ $table['name'] ] = $to;
+	$db                  = $c['db'];
+	$site                = $c['site'];
+	list( $live, $next ) = wpshq_restore_before_after( $c, $tables, $back );
+	$prefixes            = wpshq_restore_prefixes( $site, array_keys( $live + $next ) );
+	$users               = array( $live[ $site['users'] ], $next[ $site['users'] ] );
+	$meta                = array( $live[ $site['usermeta'] ], $next[ $site['usermeta'] ] );
+	$known               = array_column( wpshq_backup_query( $db, "SELECT a.ID, a.user_login FROM $users[0] a JOIN $users[1] b ON a.ID = b.ID AND BINARY a.user_login = BINARY b.user_login" )->fetch_all(), 1, 0 );
+	$was                 = wpshq_restore_connections( $db, $prefixes, $meta[0] );
+	$will                = wpshq_restore_connections( $db, $prefixes, $meta[1] );
+	$roles               = array();
+	$super               = array();
+	foreach ( array( $live, $next ) as $i => $names ) {
+		$super[ $i ] = wpshq_restore_super( $db, $site, array_fill_keys( $names, true ), $names[ $site['prefix'] . 'sitemeta' ] ?? '' );
+		foreach ( $prefixes as $prefix ) {
+			$roles[ $i ][ $prefix ] = isset( $names[ $prefix . 'options' ] ) ? wpshq_restore_roles( $db, $prefix, $names[ $prefix . 'options' ] ) : array();
 		}
 	}
-	$names = array(
-		'users'    => $site['users'],
-		'usermeta' => $site['usermeta'],
-		'options'  => $site['prefix'] . 'options',
-		'tokens'   => $site['prefix'] . 'cm_mcp_oauth_tokens',
-		'log'      => $site['prefix'] . 'cm_ai_log',
-	);
-	$live  = array();
-	$next  = array();
-	foreach ( $names as $key => $name ) {
-		$live[ $key ] = wpshq_backup_name( $name );
-		$next[ $key ] = $into[ $name ] ?? $live[ $key ]; // Not switched: it stays the one in use.
-	}
-	$known   = array_column( wpshq_backup_query( $db, "SELECT a.ID FROM $live[users] a JOIN $next[users] b ON a.ID = b.ID AND BINARY a.user_login = BINARY b.user_login" )->fetch_all(), 0 );
-	$known   = array_fill_keys( array_map( 'strval', $known ), true );
-	$was     = wpshq_restore_connections( $db, $site, $live );
-	$will    = wpshq_restore_connections( $db, $site, $next );
-	$roles   = array( wpshq_restore_roles( $db, $site, $live ), wpshq_restore_roles( $db, $site, $next ) );
+	// Whether a user can do more than now afterwards, on any site.
+	$gain    = function ( $user ) use ( $known, $was, $will, $roles, $super, $prefixes ) {
+		if ( isset( $super[0][ $known[ $user ] ] ) ) {
+			return false;
+		}
+		if ( isset( $super[1][ $known[ $user ] ] ) ) {
+			return true;
+		}
+		foreach ( $prefixes as $prefix ) {
+			$caps = $prefix . 'capabilities';
+			if ( array_diff_key( wpshq_restore_caps( $roles[1][ $prefix ], $will[ $user ][ $caps ][1] ?? array() ), wpshq_restore_caps( $roles[0][ $prefix ], $was[ $user ][ $caps ][1] ?? array() ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	};
 	$gains   = array();
-	$carries = function ( $user, $id ) use ( $known, $was, $will, $roles, $back, &$gains, $site ) {
+	$carries = function ( $user, $id ) use ( $known, $was, $will, $back, $gain, &$gains ) {
 		if ( ! isset( $known[ $user ] ) ) {
 			return false;
 		}
 		if ( ! empty( $was[ $user ]['cm_mcp_operator'][1][ $id ] ) || ( $back && isset( $will[ $user ]['cm_mcp_scopes'][1][ $id ] ) ) ) {
 			return true; // The app's own, or one that had these rights before the restore.
 		}
-		$caps             = $site['prefix'] . 'capabilities';
-		$gains[ $user ] ??= array() !== array_diff_key( wpshq_restore_caps( $roles[1], $will[ $user ][ $caps ][1] ?? array() ), wpshq_restore_caps( $roles[0], $was[ $user ][ $caps ][1] ?? array() ) );
+		$gains[ $user ] ??= $gain( $user );
 		return ! $gains[ $user ];
 	};
-	if ( $next['usermeta'] !== $live['usermeta'] ) {
+	if ( $meta[1] !== $meta[0] ) {
 		// Everybody signs in again: a session that was ended since the backup, or since the switch, must not come back.
-		wpshq_restore_change( $db, "DELETE FROM $next[usermeta] WHERE meta_key = 'session_tokens'" );
+		wpshq_restore_change( $db, "DELETE FROM $meta[1] WHERE meta_key = 'session_tokens'" );
 		$file    = $c['work'] . '/brought';
 		$brought = $back ? json_decode( (string) @file_get_contents( $file ), true ) : null;
-		$brought = wpshq_restore_carry_users( $db, $next['usermeta'], $was, $will, $carries, $known, $brought );
+		$brought = wpshq_restore_carry_users( $db, $meta[1], $was, $will, $carries, $known, $brought );
 		if ( ! $back && false === file_put_contents( $file, json_encode( $brought ) ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
 			throw new WPSHQ_Restore_Stop( 'disk_full' );
 		}
 	}
-	if ( $next['options'] !== $live['options'] ) {
-		wpshq_restore_carry_options( $db, $live['options'], $next['options'], $back );
+	// On a network this one is kept for all sites.
+	$from = $live[ $site['prefix'] . 'sitemeta' ] ?? null;
+	$to   = $next[ $site['prefix'] . 'sitemeta' ] ?? null;
+	if ( ! empty( $site['multisite'] ) && $from && $to && $from !== $to ) {
+		wpshq_restore_change( $db, "DELETE FROM $to WHERE meta_key = 'wpshq_mcp_parked'" );
+		wpshq_restore_change( $db, "INSERT INTO $to (site_id, meta_key, meta_value) SELECT site_id, meta_key, meta_value FROM $from WHERE meta_key = 'wpshq_mcp_parked'" );
 	}
-	if ( ! $back && $next['log'] !== $live['log'] ) {
-		// What was approved then may have been used since.
-		wpshq_restore_change( $db, "UPDATE $next[log] SET status = 'expired' WHERE status IN ('pending', 'approved')" );
-	}
-	if ( $next['tokens'] !== $live['tokens'] ) {
-		if ( $back ) {
-			wpshq_restore_change( $db, "DELETE FROM $next[tokens]" );
-		} else {
-			// Not a moment without the table: an undo would take the one in use for it.
-			$fresh = wpshq_restore_table( $c, 'n', 1000000 );
-			$spare = wpshq_restore_table( $c, 'n', 1000001 );
-			wpshq_restore_change( $db, "DROP TABLE IF EXISTS $fresh, $spare" );
-			wpshq_restore_change( $db, "CREATE TABLE $fresh LIKE $live[tokens]" );
-			wpshq_restore_change( $db, "RENAME TABLE $next[tokens] TO $spare, $fresh TO $next[tokens]" );
-			wpshq_restore_change( $db, "DROP TABLE $spare" );
-		}
-		foreach ( wpshq_backup_query( $db, "SELECT DISTINCT user_id, family FROM $live[tokens]" )->fetch_all() as list( $user, $family ) ) {
-			if ( $carries( $user, 'oauth:' . $family ) ) {
-				wpshq_restore_change( $db, "INSERT INTO $next[tokens] SELECT * FROM $live[tokens] WHERE user_id = " . (int) $user . ' AND family = ' . wpshq_backup_quote( $family ) );
+	$moved = wpshq_restore_other_addresses( $db, $site, $live, $next );
+	foreach ( $prefixes as $prefix ) {
+		$to = $next[ $prefix . 'options' ] ?? null;
+		if ( $to && ( $live[ $prefix . 'options' ] ?? null ) !== $to ) {
+			if ( isset( $live[ $prefix . 'options' ] ) ) {
+				wpshq_restore_carry_options( $db, $live[ $prefix . 'options' ], $to );
 			}
+			if ( ! $back ) {
+				wpshq_restore_end_allowances( $db, $to );
+			}
+		}
+		$to = $next[ $prefix . 'cm_ai_log' ] ?? null;
+		if ( ! $back && $to && ( $live[ $prefix . 'cm_ai_log' ] ?? null ) !== $to ) {
+			wpshq_restore_end_approvals( $db, $to );
+		}
+		$to = $next[ $prefix . 'cm_mcp_oauth_tokens' ] ?? null;
+		if ( $to && ( $live[ $prefix . 'cm_mcp_oauth_tokens' ] ?? null ) !== $to ) {
+			wpshq_restore_carry_tokens( $c, isset( $moved[ $prefix ] ) ? null : $live[ $prefix . 'cm_mcp_oauth_tokens' ] ?? null, $to, $back, $carries, fn( $user, $id ) => isset( $known[ $user ], $was[ $user ]['cm_mcp_scopes'][1][ $id ] ) );
+		}
+	}
+}
+
+/**
+ * The sites of a network that are at another address before and after: numbers are given again, so it is another site.
+ *
+ * @param mysqli   $db   Connection.
+ * @param array    $site prefix and multisite.
+ * @param string[] $live From wpshq_restore_before_after().
+ * @param string[] $next As well.
+ * @return array<string, true> By prefix.
+ */
+function wpshq_restore_other_addresses( $db, $site, $live, $next ) {
+	$blogs = $site['prefix'] . 'blogs';
+	if ( empty( $site['multisite'] ) || ! isset( $live[ $blogs ], $next[ $blogs ] ) || $live[ $blogs ] === $next[ $blogs ] ) {
+		return array();
+	}
+	$out = array();
+	foreach ( wpshq_backup_query( $db, "SELECT a.blog_id FROM $live[$blogs] a JOIN $next[$blogs] b ON a.blog_id = b.blog_id WHERE a.domain <> b.domain OR a.path <> b.path" )->fetch_all() as list( $id ) ) {
+		$out[ $site['prefix'] . $id . '_' ] = true;
+	}
+	return $out;
+}
+
+/**
+ * The part of wpshq_restore_carry() for the sign-ins of one site.
+ *
+ * @param array       $c       Context.
+ * @param string|null $from    Quoted name of the table in use; null when the site has none now.
+ * @param string      $to      Quoted name of the table that comes in.
+ * @param bool        $back    To the old tables.
+ * @param callable    $carries Whether a user's connection comes along.
+ * @param callable    $lasts   Whether a user and one of their connections are there now.
+ */
+function wpshq_restore_carry_tokens( $c, $from, $to, $back, $carries, $lasts ) {
+	$db = $c['db'];
+	if ( null === $from ) {
+		// A site that is back. Its sign-ins of before the switch return with it, but for those that were ended since.
+		foreach ( $back ? wpshq_backup_query( $db, "SELECT DISTINCT user_id, family FROM $to" )->fetch_all() : array() as list( $user, $family ) ) {
+			if ( ! $lasts( $user, 'oauth:' . $family ) ) {
+				wpshq_restore_change( $db, "DELETE FROM $to WHERE user_id = " . (int) $user . ' AND family = ' . wpshq_backup_quote( $family ) );
+			}
+		}
+		if ( ! $back ) {
+			wpshq_restore_change( $db, "DELETE FROM $to" );
+		}
+		return;
+	}
+	if ( $back ) {
+		wpshq_restore_change( $db, "DELETE FROM $to" );
+	} else {
+		// Not a moment without the table: an undo would take the one in use for it.
+		$fresh = wpshq_restore_table( $c, 'n', 1000000 );
+		$spare = wpshq_restore_table( $c, 'n', 1000001 );
+		wpshq_restore_change( $db, "DROP TABLE IF EXISTS $fresh, $spare" );
+		wpshq_restore_change( $db, "CREATE TABLE $fresh LIKE $from" );
+		wpshq_restore_change( $db, "RENAME TABLE $to TO $spare, $fresh TO $to" );
+		wpshq_restore_change( $db, "DROP TABLE $spare" );
+	}
+	foreach ( wpshq_backup_query( $db, "SELECT DISTINCT user_id, family FROM $from" )->fetch_all() as list( $user, $family ) ) {
+		if ( $carries( $user, 'oauth:' . $family ) ) {
+			wpshq_restore_change( $db, "INSERT INTO $to SELECT * FROM $from WHERE user_id = " . (int) $user . ' AND family = ' . wpshq_backup_quote( $family ) );
 		}
 	}
 }
@@ -2811,16 +2993,16 @@ const WPSHQ_RESTORE_APP = '285c2739-211b-4f6f-98fb-121e7d24d97b';
 /**
  * Connections and roles in a table of user details.
  *
- * @param mysqli   $db    Connection.
- * @param array    $site  prefix.
- * @param string[] $names Quoted names: usermeta.
+ * @param mysqli   $db       Connection.
+ * @param string[] $prefixes From wpshq_restore_prefixes().
+ * @param string   $table    Quoted name of the table.
  * @return array<string, array<string, array{0: string, 1: array, 2: string[]}>> user => key => the value, unpacked, and the
  *                                                                               rows that hold it.
  */
-function wpshq_restore_connections( $db, $site, $names ) {
-	$keys = array_map( 'wpshq_backup_quote', array_merge( WPSHQ_RESTORE_META, array( '_application_passwords', $site['prefix'] . 'capabilities' ) ) );
+function wpshq_restore_connections( $db, $prefixes, $table ) {
+	$keys = array_map( 'wpshq_backup_quote', array_merge( WPSHQ_RESTORE_META, array( '_application_passwords' ), array_map( fn( $prefix ) => $prefix . 'capabilities', $prefixes ) ) );
 	$out  = array();
-	foreach ( wpshq_backup_query( $db, "SELECT umeta_id, user_id, meta_key, meta_value FROM $names[usermeta] WHERE meta_key IN (" . implode( ', ', $keys ) . ') ORDER BY umeta_id DESC' )->fetch_all() as $row ) {
+	foreach ( wpshq_backup_query( $db, "SELECT umeta_id, user_id, meta_key, meta_value FROM $table WHERE meta_key IN (" . implode( ', ', $keys ) . ') ORDER BY umeta_id DESC' )->fetch_all() as $row ) {
 		$list                      = @unserialize( (string) $row[3], array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- how WordPress stores them; no classes
 		$rows                      = $out[ $row[1] ][ $row[2] ][2] ?? array();
 		$out[ $row[1] ][ $row[2] ] = array( (string) $row[3], is_array( $list ) ? $list : array(), array_merge( $rows, array( $row[0] ) ) );
@@ -2831,13 +3013,13 @@ function wpshq_restore_connections( $db, $site, $names ) {
 /**
  * The roles a database knows: role => its rights.
  *
- * @param mysqli   $db    Connection.
- * @param array    $site  prefix.
- * @param string[] $names Quoted names: options.
+ * @param mysqli $db      Connection.
+ * @param string $prefix  The site's prefix.
+ * @param string $options Quoted name of its options.
  * @return array<string, array>
  */
-function wpshq_restore_roles( $db, $site, $names ) {
-	$row   = wpshq_backup_query( $db, "SELECT option_value FROM $names[options] WHERE option_name = " . wpshq_backup_quote( $site['prefix'] . 'user_roles' ) )->fetch_row();
+function wpshq_restore_roles( $db, $prefix, $options ) {
+	$row   = wpshq_backup_query( $db, "SELECT option_value FROM $options WHERE option_name = " . wpshq_backup_quote( $prefix . 'user_roles' ) )->fetch_row();
 	$roles = $row ? @unserialize( (string) $row[0], array( 'allowed_classes' => false ) ) : array(); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- as above
 	return is_array( $roles ) ? array_map(
 		function ( $role ) {
@@ -2921,15 +3103,14 @@ function wpshq_restore_carry_users( $db, $table, $was, $will, $carries, $known, 
 }
 
 /**
- * The part of wpshq_restore_carry() for the options: whether apps may connect at all, and passwords that wait while the
- * plugin is off. Allowances of an hour and links to sign in end with the restore.
+ * The part of wpshq_restore_carry() for a site's options: whether apps may connect at all, and passwords that wait while the
+ * plugin is off.
  *
  * @param mysqli $db   Connection.
  * @param string $from Quoted name of the table in use.
  * @param string $to   Quoted name of the table that comes in.
- * @param bool   $back To the old tables.
  */
-function wpshq_restore_carry_options( $db, $from, $to, $back ) {
+function wpshq_restore_carry_options( $db, $from, $to ) {
 	foreach ( array( 'cm_mcp_enabled', 'cm_mcp_oauth_db_version', 'wpshq_mcp_parked' ) as $name ) {
 		$name = wpshq_backup_quote( $name );
 		$now  = wpshq_backup_query( $db, "SELECT option_value, autoload FROM $from WHERE option_name = $name" )->fetch_row();
@@ -2945,11 +3126,28 @@ function wpshq_restore_carry_options( $db, $from, $to, $back ) {
 			wpshq_restore_change( $db, "INSERT INTO $to (option_name, option_value, autoload) VALUES ($name, " . wpshq_backup_quote( $now[0] ) . ', ' . wpshq_backup_quote( $now[1] ) . ')' );
 		}
 	}
-	if ( ! $back ) {
-		foreach ( array( 'cm_ai_similar_', '_transient_cm_login_link_', '_transient_timeout_cm_login_link_' ) as $start ) {
-			wpshq_restore_change( $db, "DELETE FROM $to WHERE LEFT(option_name, " . strlen( $start ) . ') = ' . wpshq_backup_quote( $start ) );
-		}
+}
+
+/**
+ * Allowances of an hour and links to sign in end with a restore.
+ *
+ * @param mysqli $db      Connection.
+ * @param string $options Quoted name of the options that come in.
+ */
+function wpshq_restore_end_allowances( $db, $options ) {
+	foreach ( array( 'cm_ai_similar_', '_transient_cm_login_link_', '_transient_timeout_cm_login_link_' ) as $start ) {
+		wpshq_restore_change( $db, "DELETE FROM $options WHERE LEFT(option_name, " . strlen( $start ) . ') = ' . wpshq_backup_quote( $start ) );
 	}
+}
+
+/**
+ * What was approved at the time of the backup may have been used since.
+ *
+ * @param mysqli $db  Connection.
+ * @param string $log Quoted name of the log that comes in.
+ */
+function wpshq_restore_end_approvals( $db, $log ) {
+	wpshq_restore_change( $db, "UPDATE $log SET status = 'expired' WHERE status IN ('pending', 'approved')" );
 }
 
 /**

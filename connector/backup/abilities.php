@@ -68,7 +68,8 @@ function wpshq_backup_refusal( $tool ) {
 	if ( ! is_main_site() ) {
 		$main = preg_replace( '#^https?://#', '', untrailingslashit( get_home_url( get_main_site_id() ) ) );
 		/* translators: %s: address of the network's main site. */
-		return new WP_Error( 'cm_network_site', sprintf( __( 'This is one site in a network. Back it up from %s.', 'wp-sites-hq' ), $main ), array( 'status' => 400 ) );
+		$text = 'restore-begin' === $tool ? __( 'This is one site in a network. Restore it from %s.', 'wp-sites-hq' ) : __( 'This is one site in a network. Back it up from %s.', 'wp-sites-hq' );
+		return new WP_Error( 'cm_network_site', sprintf( $text, $main ), array( 'status' => 400 ) );
 	}
 	if ( ! class_exists( 'mysqli' ) || ! $wpdb->dbh instanceof mysqli ) {
 		return new WP_Error( 'cm_backup_database', __( 'This site doesn\'t keep its data in MySQL or MariaDB the usual way, so it can\'t be backed up from here.', 'wp-sites-hq' ), array( 'status' => 400 ) );
