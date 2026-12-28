@@ -32,6 +32,8 @@ sub three "add_user_to_blog($THREE, $OWNER, 'administrator'); update_option('cm_
 OF_KEPT=$(sign_in two "$KEPT") OF_LOCAL=$(sign_in two "$LOCAL") OF_SUPER=$(sign_in '' "$SUPER") OF_ENDED=$(sign_in two "$KEPT") ON_THREE=$(sign_in three "$OWNER") OF_OWNER=$(sign_in two "$OWNER")
 check 'before: every connection works on its site' "$(works two "$OF_KEPT") $(works two "$OF_LOCAL") $(works '' "$OF_SUPER") $(works two "$OF_ENDED") $(works three "$ON_THREE") $(works two "$OF_OWNER")" 'works works works works works works'
 curl -s "$SITE/" >/dev/null; curl -s "$SITE/two/" >/dev/null
+# WordPress leaves the tables of plugins behind when a site is deleted.
+sql "CREATE TABLE wp_77_cm_ai_log LIKE wp_${TWO}_cm_ai_log; INSERT INTO wp_77_cm_ai_log SELECT * FROM wp_${TWO}_cm_ai_log WHERE ability = 'classic-monks/x'"
 rs backup "$WORK/b" >/dev/null; snap original
 check 'the backup is of the whole network' "$(jq -c '[.start.multisite, ([.tables[].name | select(test("^wp_('"$TWO|$THREE"')_options$"))] | length)]' "$WORK/b/backup.json")" '[true,2]'
 check 'and names those who manage it and each of its sites' "$(jq .start.people.admins "$WORK/b/backup.json" | names)" 'admin cm_super cm_two'
@@ -75,21 +77,32 @@ check 'whoever gets rights back on one site, or over the network, brings no conn
 check 'not even one on another site, where nothing changed for them' "$(works two "$OF_OWNER")" refused
 check 'nor their settings' "$(sql "SELECT COUNT(*) FROM wp_usermeta WHERE user_id IN ($LOCAL, $SUPER) AND meta_key LIKE 'cm\\_mcp\\_%' AND meta_value <> 'a:0:{}'")" 0
 check 'no approval and no allowance of then, on another site too' "$(sql "SELECT status FROM wp_${TWO}_cm_ai_log WHERE ability = 'classic-monks/x'") $(sql "SELECT COUNT(*) FROM wp_${TWO}_options WHERE option_name LIKE 'cm\\_ai\\_similar\\_%'")" 'expired 0'
+check 'nor of a site that is deleted, whose number the next one gets' "$(sql 'SELECT status FROM wp_77_cm_ai_log')" expired
 check 'nobody is signed in on any site' "$(sql "SELECT COUNT(*) FROM wp_usermeta WHERE meta_key = 'session_tokens'")" 0
 
 # --- Undo
-FIVE=$(new_site five); OF_FIVE=$(sign_in five 1)
-check 'a site made after the switch gets the number of another one, and its connection works' "$FIVE $(works five "$OF_FIVE")" "$FOUR works"
+lets_in() { echo "$(sub "$1" 'echo get_option("cm_mcp_enabled") ? "lets in" : "off", get_option("wpshq_mcp_parked") ? " parked" : "";')"; }
 sub two "wp_insert_comment(['comment_post_ID' => 1, 'comment_content' => 'since the switch']); WPSHQ_MCP_OAuth::revoke_family('${OF_KEPT#* }');" >/dev/null
-check 'what another site gained since the switch is named before an undo' "$(ask '{"do":"state"}' | jq -c .gained.comments)" 2 # and the one WordPress puts on a new site
+check 'what another site gained since the switch is named before an undo' "$(ask '{"do":"state"}' | jq -c .gained.comments)" 1
 check 'it is undone' "$(rs undo)" '{"done": true}'; snap undone
 check 'every site is what it was' "$(differs damaged undone | tr ' ' '\n' | grep -vE '^cm-waf.php$|_cm_ai_log|_cm_mcp_oauth_tokens|^structure:|^wp_([0-9]+_)?options$|^wp_usermeta$')" ''
 curl -s "$SITE/four/" >/dev/null
 check 'the connection on the new site is back, and so is the one of the app' "$(works four "$OF_FOUR") $(works two "$OPERATOR")" 'works works'
-check 'but not one of the site that had its number' "$(sql "SELECT COUNT(*) FROM wp_${FOUR}_cm_mcp_oauth_tokens WHERE family = '${OF_FIVE#* }'")" 0
-check 'nor of somebody the backup did not know, as on a single site' "$(works four "$OF_NEW")" refused
+check 'but not of somebody the backup did not know, as on a single site' "$(works four "$OF_NEW")" refused
 check 'one that was ended after the switch is not' "$(works two "$OF_KEPT")" refused
+# Once more, and now a site made after the switch gets the number of the one that comes back.
+rs switch >/dev/null; curl -s "$SITE/" >/dev/null; FIVE=$(new_site five); OF_FIVE=$(sign_in five 1); sub five 'update_option("wpshq_mcp_parked", ["x"]);' >/dev/null
+check 'a site made after the switch gets the number of another one, and lets apps in' "$FIVE $(works five "$OF_FIVE") $(lets_in five)" "$FOUR works lets in parked"
+rs undo >/dev/null; curl -s "$SITE/four/" >/dev/null
+check 'back again, the other one has none of its connections, and lets nobody in because of it' "$(sql "SELECT COUNT(*) FROM wp_${FOUR}_cm_mcp_oauth_tokens WHERE family = '${OF_FIVE#* }'") $(lets_in four)" '0 off'
 rs discard >/dev/null; check 'and nothing is left' "$(find "$SITE_ROOT" -name 'wpshq-restore-*'; sql 'SHOW TABLES' | grep wpshq)" ''
+
+# --- A site that comes back finds its number taken by another one
+wpe "require_once ABSPATH . 'wp-admin/includes/ms.php'; wp_delete_site($FOUR);" >/dev/null; sql "ALTER TABLE wp_blogs AUTO_INCREMENT = $THREE"
+SIX=$(new_site six); sub six 'update_option("wpshq_mcp_parked", ["x"]);' >/dev/null
+rs begin >/dev/null; rs send "$WORK/b" >/dev/null; rs switch >/dev/null; curl -s "$SITE/" >/dev/null
+check 'whether apps may connect is not taken from the one that had its number' "$SIX $(sub three 'echo home_url();') $(lets_in three)" "$THREE $SITE/three off"
+rs undo >/dev/null; curl -s "$SITE/" >/dev/null; check 'nor on the way back' "$(sub six 'echo home_url();') $(lets_in six)" "$SITE/six off"; rs discard >/dev/null
 
 # --- A site that stays but only now has apps
 STILL=$(sign_in two "$KEPT")

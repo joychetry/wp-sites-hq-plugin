@@ -1863,7 +1863,8 @@ function wpshq_restore_gained_by( $db, $prefix, $since, $count ) {
 }
 
 /**
- * The prefixes of a site: its own, and on a network that of each other site, by the tables there are.
+ * The prefixes of a site: its own, and on a network that of each other site, by the tables there are. Also of one that was
+ * deleted: WordPress leaves the tables of plugins behind, and gives the number again after a restore.
  *
  * @param array    $site  prefix and multisite.
  * @param string[] $names Tables, quoted or not.
@@ -1872,7 +1873,7 @@ function wpshq_restore_gained_by( $db, $prefix, $since, $count ) {
 function wpshq_restore_prefixes( $site, $names ) {
 	$out = array( $site['prefix'] );
 	foreach ( empty( $site['multisite'] ) ? array() : $names as $name ) {
-		if ( preg_match( '/^`?(' . preg_quote( $site['prefix'], '/' ) . '\d+_)options`?$/D', (string) $name, $found ) ) {
+		if ( preg_match( '/^`?(' . preg_quote( $site['prefix'], '/' ) . '\d+_)(?:options|cm_mcp_oauth_tokens|cm_ai_log)`?$/D', (string) $name, $found ) && ! in_array( $found[1], $out, true ) ) {
 			$out[] = $found[1];
 		}
 	}
@@ -2843,13 +2844,14 @@ function wpshq_restore_carry( $c, $tables, $back ) {
 	$site                = $c['site'];
 	list( $live, $next ) = wpshq_restore_before_after( $c, $tables, $back );
 	$prefixes            = wpshq_restore_prefixes( $site, array_keys( $live + $next ) );
-	$users               = array( $live[ $site['users'] ], $next[ $site['users'] ] );
-	$meta                = array( $live[ $site['usermeta'] ], $next[ $site['usermeta'] ] );
-	$known               = array_column( wpshq_backup_query( $db, "SELECT a.ID, a.user_login FROM $users[0] a JOIN $users[1] b ON a.ID = b.ID AND BINARY a.user_login = BINARY b.user_login" )->fetch_all(), 1, 0 );
-	$was                 = wpshq_restore_connections( $db, $prefixes, $meta[0] );
-	$will                = wpshq_restore_connections( $db, $prefixes, $meta[1] );
-	$roles               = array();
-	$super               = array();
+	$users               = array( $live[ $site['users'] ] ?? null, $next[ $site['users'] ] ?? null );
+	$meta                = array( $live[ $site['usermeta'] ] ?? null, $next[ $site['usermeta'] ] ?? null );
+	// Where they are kept in another database nobody can say who is who, or who gains rights: then no connection comes along.
+	$known = in_array( null, array_merge( $users, $meta ), true ) ? array() : array_column( wpshq_backup_query( $db, "SELECT a.ID, a.user_login FROM $users[0] a JOIN $users[1] b ON a.ID = b.ID AND BINARY a.user_login = BINARY b.user_login" )->fetch_all(), 1, 0 );
+	$was   = $meta[0] ? wpshq_restore_connections( $db, $prefixes, $meta[0] ) : array();
+	$will  = $meta[1] ? wpshq_restore_connections( $db, $prefixes, $meta[1] ) : array();
+	$roles = array();
+	$super = array();
 	foreach ( array( $live, $next ) as $i => $names ) {
 		$super[ $i ] = wpshq_restore_super( $db, $site, array_fill_keys( $names, true ), $names[ $site['prefix'] . 'sitemeta' ] ?? '' );
 		foreach ( $prefixes as $prefix ) {
@@ -2883,7 +2885,7 @@ function wpshq_restore_carry( $c, $tables, $back ) {
 		$gains[ $user ] ??= $gain( $user );
 		return ! $gains[ $user ];
 	};
-	if ( $meta[1] !== $meta[0] ) {
+	if ( $meta[1] && $meta[1] !== $meta[0] ) {
 		// Everybody signs in again: a session that was ended since the backup, or since the switch, must not come back.
 		wpshq_restore_change( $db, "DELETE FROM $meta[1] WHERE meta_key = 'session_tokens'" );
 		$file    = $c['work'] . '/brought';
@@ -2904,8 +2906,11 @@ function wpshq_restore_carry( $c, $tables, $back ) {
 	foreach ( $prefixes as $prefix ) {
 		$to = $next[ $prefix . 'options' ] ?? null;
 		if ( $to && ( $live[ $prefix . 'options' ] ?? null ) !== $to ) {
-			if ( isset( $live[ $prefix . 'options' ] ) ) {
+			if ( isset( $live[ $prefix . 'options' ] ) && ! isset( $moved[ $prefix ] ) ) {
 				wpshq_restore_carry_options( $db, $live[ $prefix . 'options' ], $to );
+			} elseif ( ! $back || isset( $moved[ $prefix ] ) ) {
+				// Nobody lets apps in on this site today, whatever the one with its number does.
+				wpshq_restore_change( $db, "DELETE FROM $to WHERE option_name IN ('cm_mcp_enabled', 'wpshq_mcp_parked')" );
 			}
 			if ( ! $back ) {
 				wpshq_restore_end_allowances( $db, $to );
