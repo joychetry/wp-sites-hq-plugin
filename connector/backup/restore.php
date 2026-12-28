@@ -188,6 +188,255 @@ function wpshq_backup_kind( $stat ) {
 }
 
 /**
+ * Those of some folders that are in none before them: these are listed, the others are found in them.
+ *
+ * @param array<string, string> $dirs Real paths.
+ * @return array<string, string>
+ */
+function wpshq_backup_outer( $dirs ) {
+	$out = array();
+	foreach ( $dirs as $id => $dir ) {
+		if ( ! array_filter( $out, fn( $root ) => wpshq_backup_inside( $dir, $root ) ) ) {
+			$out[ $id ] = $dir;
+		}
+	}
+	return $out;
+}
+
+/**
+ * Folders with a fixed place that a backup leaves out, real path => why; and the ones WordPress itself uses.
+ *
+ * @param string   $site    The WordPress folder.
+ * @param string   $content wp-content.
+ * @param string   $uploads Uploads.
+ * @param string   $plugins Plugins.
+ * @param string[] $own     All folders the site runs from.
+ * @return array{left_out: array<string, string>, own: string[], content: string, uploads: string}
+ */
+function wpshq_backup_make_places( $site, $content, $uploads, $plugins, $own ) {
+	return array(
+		'left_out' => array(
+			$content . '/cache'                           => 'cache',
+			$content . '/upgrade'                         => 'temporary',
+			$content . '/upgrade-temp-backup'             => 'temporary',
+			$content . '/updraft'                         => 'other_backups',
+			$content . '/ai1wm-backups'                   => 'other_backups',
+			$content . '/backups-dup-lite'                => 'other_backups',
+			$content . '/backups-dup-pro'                 => 'other_backups',
+			$content . '/wpvividbackups'                  => 'other_backups',
+			$site . '/wp-snapshots'                       => 'other_backups',
+			$plugins . '/all-in-one-wp-migration/storage' => 'other_backups',
+		),
+		'own'      => array_filter( $own ),
+		'content'  => $content,
+		'uploads'  => $uploads,
+	);
+}
+
+/**
+ * The way from one folder to another: "" for itself, "wp-content", "../app". Names travel as in wpshq_backup_path_out().
+ *
+ * @param string $from Real path.
+ * @param string $to   Real path.
+ * @return string The whole path when there is no way, as between two drives.
+ */
+function wpshq_backup_from( $from, $to ) {
+	$up = '';
+	while ( ! wpshq_backup_inside( $to, $from ) ) {
+		$slash = strrpos( $from, '/' );
+		if ( false === $slash ) {
+			return $to;
+		}
+		$from = substr( $from, 0, $slash );
+		$up  .= '../';
+	}
+	return $to === $from ? rtrim( $up, '/' ) : $up . wpshq_backup_path_out( substr( $to, strlen( $from ) + 1 ) );
+}
+
+/**
+ * Up to $count names in a folder after a name, sorted by their bytes. Never holds the whole folder: one can have
+ * hundreds of thousands of files.
+ *
+ * @param string      $dir   Folder (real path).
+ * @param string|null $after Name.
+ * @param int         $count How many.
+ * @return string[]|null Null when it cannot be read or entered, or is no longer that folder.
+ */
+function wpshq_backup_names( $dir, $after, $count ) {
+	$handle = wpshq_backup_in(
+		$dir,
+		function () {
+			return @opendir( '.' );
+		}
+	);
+	if ( ! $handle ) {
+		return null;
+	}
+	$names = array();
+	$last  = null; // Names after this one can't be among the first $count.
+	while ( false !== ( $name = readdir( $handle ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition
+		if ( '.' === $name || '..' === $name || ( null !== $after && strcmp( $name, $after ) <= 0 ) || ( null !== $last && strcmp( $name, $last ) > 0 ) ) {
+			continue;
+		}
+		$names[] = $name;
+		if ( count( $names ) >= 2 * $count ) {
+			sort( $names, SORT_STRING );
+			$names = array_slice( $names, 0, $count );
+			$last  = end( $names );
+		}
+	}
+	closedir( $handle );
+	sort( $names, SORT_STRING );
+	// Asked after reading: a folder swapped for a link meanwhile must not name files from elsewhere.
+	return wpshq_backup_is_real( $dir ) ? array_slice( $names, 0, $count ) : null;
+}
+
+/**
+ * Lists a root in a fixed order: each folder's names sorted by their bytes, a folder's content at its place.
+ *
+ * @param array<string, string> $roots    The site's folders.
+ * @param array                 $places   From wpshq_backup_make_places().
+ * @param float                 $deadline When to stop.
+ * @param string                $root     Root id.
+ * @param mixed                 $after    "next" of the page before.
+ * @param int                   $limit    Entries per page.
+ * @return array|null Null when the root or the position is none.
+ */
+function wpshq_backup_list_in( $roots, $places, $deadline, $root, $after, $limit ) {
+	$dir  = $roots[ $root ] ?? null;
+	$from = null === $after ? '' : wpshq_backup_path_in( $after );
+	if ( null === $dir || null === $from ) {
+		return null;
+	}
+	$page = array(
+		'time'     => time(),
+		'files'    => array(),
+		'folders'  => array(),
+		'problems' => array(),
+		'last'     => null,
+		'seen'     => 0,
+		'limit'    => $limit,
+		'only'     => 'config' === $root ? 'wp-config.php' : null,
+		'roots'    => $roots,
+		'places'   => $places,
+		'deadline' => $deadline,
+	);
+	$done = wpshq_backup_walk( $page, $dir, '', '' === $from ? array() : explode( '/', $from ) );
+	return array(
+		'files'    => $page['files'],
+		'folders'  => $page['folders'],
+		'time'     => $page['time'],
+		'next'     => $done || null === $page['last'] ? null : wpshq_backup_path_out( $page['last'] ),
+		'problems' => $page['problems'],
+	);
+}
+
+/**
+ * Walks one folder.
+ *
+ * @param array    $page  The page being filled.
+ * @param string   $dir   Real path of the folder.
+ * @param string   $rel   Its path below the root with a trailing slash; '' for the root.
+ * @param string[] $after Parts of the path to go on after, seen from this folder.
+ * @return bool False when the page is full.
+ */
+function wpshq_backup_walk( &$page, $dir, $rel, $after ) {
+	$last = array_shift( $after );
+	if ( $after && ! wpshq_backup_visit( $page, $dir, $rel, $last, $after ) ) {
+		return false;
+	}
+	do {
+		$names = null === $page['only'] ? wpshq_backup_names( $dir, $last, $page['limit'] ) : array( $page['only'] );
+		if ( null === $names ) {
+			$page['problems'][] = array(
+				'path' => wpshq_backup_path_out( '' === $rel ? '.' : rtrim( $rel, '/' ) ),
+				'why'  => 'unreadable',
+			);
+			return true;
+		}
+		foreach ( $names as $name ) {
+			// Always at least one entry, or a slow server would never get on.
+			if ( $page['seen'] && ( $page['seen'] >= $page['limit'] || microtime( true ) > $page['deadline'] ) ) {
+				return false;
+			}
+			if ( ! wpshq_backup_visit( $page, $dir, $rel, $name, array() ) ) {
+				return false;
+			}
+			$last = $name;
+		}
+		$more = null === $page['only'] && count( $names ) === $page['limit'];
+	} while ( $more );
+	return true;
+}
+
+/**
+ * Lists one entry. A folder is walked first and listed after what is in it.
+ *
+ * @param array    $page  The page being filled.
+ * @param string   $dir   Real path of the folder it is in.
+ * @param string   $rel   That folder's path below the root.
+ * @param string   $name  Its name.
+ * @param string[] $after Where to go on inside it.
+ * @return bool False when the page is full.
+ */
+function wpshq_backup_visit( &$page, $dir, $rel, $name, $after ) {
+	$full = $dir . '/' . $name;
+	$stat = @lstat( $full );
+	$kind = wpshq_backup_kind( $stat );
+	$why  = '';
+	if ( 'dir' === $kind || 'file' === $kind ) {
+		$why = wpshq_backup_left_out( $full, 'dir' === $kind, $page['places'] );
+		if ( '' === $why && 'dir' === $kind ) {
+			// Another root inside this one is listed under its own name.
+			if ( ! in_array( $full, $page['roots'], true ) ) {
+				if ( ! wpshq_backup_walk( $page, $full, $rel . $name . '/', $after ) ) {
+					return false;
+				}
+				$page['folders'][] = array(
+					'path' => wpshq_backup_path_out( $rel . $name ),
+					'mode' => $stat['mode'] & 07777,
+				);
+			}
+		} elseif ( '' === $why && ! is_readable( $full ) ) {
+			$why = 'unreadable';
+		}
+	} elseif ( 'link' === $kind ) {
+		// A link to another root (wp-content kept elsewhere) leaves nothing out.
+		$why = in_array( wpshq_backup_real( $full ), $page['roots'], true ) ? '' : 'link';
+	} elseif ( '' !== $kind ) {
+		$why = 'not_a_file';
+	}
+	if ( '' !== $why ) {
+		$page['problems'][] = array(
+			'path' => wpshq_backup_path_out( $rel . wpshq_backup_hide( $name, $why ) ),
+			'why'  => $why,
+		);
+	} elseif ( 'file' === $kind ) {
+		$page['files'][] = array(
+			'path'  => wpshq_backup_path_out( $rel . $name ),
+			'size'  => $stat['size'],
+			'mtime' => $stat['mtime'],
+			'ctime' => $stat['ctime'],
+			'mode'  => $stat['mode'] & 07777,
+		);
+	}
+	$page['last'] = $rel . $name;
+	++$page['seen'];
+	return true;
+}
+
+/**
+ * The name of the folder of kept versions protects it on nginx, so it is not told.
+ *
+ * @param string $name Its name or path.
+ * @param string $why  Why it is left out.
+ * @return string
+ */
+function wpshq_backup_hide( $name, $why ) {
+	return 'kept_versions' === $why ? (string) preg_replace( '#wpshq-kept-[^/]*$#', 'wpshq-kept-*', $name ) : $name;
+}
+
+/**
  * Runs a query on the site's own connection.
  *
  * @param mysqli $db   Connection.
@@ -257,6 +506,125 @@ function wpshq_backup_quote( $text ) {
  */
 function wpshq_backup_is_sign_ins( $table ) {
 	return str_ends_with( strtolower( $table ), 'cm_mcp_oauth_tokens' );
+}
+
+/**
+ * Prefixes of another WordPress that start with ours ("wp_" and "wp_shop_"). All four tables, because a plugin may well have
+ * one called wp_something_options. "wp_2_" is a site of this network.
+ *
+ * @param array  $names     Tables that start with our prefix.
+ * @param string $prefix    Our prefix.
+ * @param bool   $multisite Whether we are a network.
+ * @return string[]
+ */
+function wpshq_backup_other_prefixes( $names, $prefix, $multisite ) {
+	$found = array_fill_keys( $names, true );
+	$out   = array();
+	foreach ( $names as $name ) {
+		$name  = (string) $name;
+		$other = substr( $name, 0, -strlen( 'options' ) );
+		if ( str_ends_with( $name, 'options' ) && $other !== $prefix && isset( $found[ $other . 'posts' ], $found[ $other . 'postmeta' ], $found[ $other . 'term_taxonomy' ] )
+			&& ! ( $multisite && preg_match( '/^\d+_$/D', substr( $other, strlen( $prefix ) ) ) ) ) {
+			$out[] = $other;
+		}
+	}
+	return $out;
+}
+
+/**
+ * What the database has for this site, and what it has that is left out.
+ *
+ * @param mysqli $db   Connection.
+ * @param array  $site prefix, users, usermeta and multisite.
+ * @return array{tables: array<string, array>, left_out: array[]} Tables as information_schema.TABLES lists them.
+ */
+function wpshq_backup_tables_of( $db, $site ) {
+	$prefix = $site['prefix'];
+	// Where the server ignores the case of table names, "WP_posts" may be stored as "wp_posts".
+	$fold  = '0' !== (string) wpshq_backup_query( $db, 'SELECT @@lower_case_table_names' )->fetch_row()[0];
+	$plain = function ( $name ) use ( $fold ) {
+		return $fold ? strtolower( $name ) : $name;
+	};
+	$found = array();
+	$rest  = array();
+	foreach ( wpshq_backup_all( $db, 'SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS, DATA_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()' ) as $row ) {
+		if ( wpshq_restore_is_own_table( $row['table_name'] ) ) {
+			continue; // Old and new tables of a restore: gone in a day.
+		}
+		if ( str_starts_with( $plain( $row['table_name'] ), $plain( $prefix ) ) ) {
+			$found[ $plain( $row['table_name'] ) ] = $row;
+		} else {
+			$rest[ $plain( $row['table_name'] ) ] = $row;
+		}
+	}
+	$others = wpshq_backup_other_prefixes( array_keys( $found ), $plain( $prefix ), $site['multisite'] );
+	$out    = array(
+		'tables'   => array(),
+		'left_out' => array(),
+	);
+	foreach ( $found as $name => $row ) {
+		$why = 'VIEW' === $row['table_type'] || 'SEQUENCE' === $row['table_type'] ? strtolower( $row['table_type'] ) : '';
+		foreach ( $others as $other ) {
+			$why = str_starts_with( (string) $name, $other ) ? 'other_site' : $why;
+		}
+		if ( '' === $why ) {
+			$out['tables'][ $row['table_name'] ] = $row;
+		} else {
+			$out['left_out'][] = wpshq_backup_left_out_name( 'other_site' === $why ? 'table' : $why, $row['table_name'], $why );
+		}
+	}
+	// CUSTOM_USER_TABLE and CUSTOM_USER_META_TABLE can name any table, also one that several sites share.
+	foreach ( array( $site['users'], $site['usermeta'] ) as $name ) {
+		$row = $rest[ $plain( $name ) ] ?? null;
+		if ( isset( $found[ $plain( $name ) ] ) ) {
+			continue;
+		}
+		if ( $row && 'BASE TABLE' === $row['table_type'] && wpshq_backup_users_alone( $db, $site, ( $found + $rest )[ $plain( $site['usermeta'] ) ] ?? null ) ) {
+			$out['tables'][ $row['table_name'] ] = $row;
+		} else {
+			$out['left_out'][] = wpshq_backup_left_out_name( 'table', $name, $row ? 'shared_users' : 'other_database' );
+		}
+		unset( $rest[ $plain( $name ) ] );
+	}
+	foreach ( $rest as $row ) {
+		$out['left_out'][] = wpshq_backup_left_out_name( in_array( $row['table_type'], array( 'VIEW', 'SEQUENCE' ), true ) ? strtolower( $row['table_type'] ) : 'table', $row['table_name'], 'other_prefix' );
+	}
+	return $out;
+}
+
+/**
+ * Whether users with another prefix belong to this site alone. Every site keeps a user's role under its own prefix, so
+ * what else is in there tells. A plugin's name that looks like another site's counts as one: then the tables are only named.
+ *
+ * @param mysqli     $db   Connection.
+ * @param array      $site prefix and multisite.
+ * @param array|null $meta The table of user details, when it is in this database.
+ * @return bool
+ */
+function wpshq_backup_users_alone( $db, $site, $meta ) {
+	if ( ! $meta ) {
+		return false;
+	}
+	$keys = array_column( wpshq_backup_query( $db, 'SELECT DISTINCT meta_key FROM ' . wpshq_backup_name( $meta['table_name'] ) . " WHERE meta_key LIKE '%capabilities'" )->fetch_all(), 0 );
+	$ours = preg_grep( '/^' . preg_quote( $site['prefix'], '/' ) . ( $site['multisite'] ? '(\d+_)?' : '' ) . 'capabilities$/D', $keys );
+	return $keys && count( $ours ) === count( $keys );
+}
+
+/**
+ * An entry of left_out that is not a file.
+ *
+ * @param string $what table, rows (the table comes without them), view, sequence, trigger, procedure, function or event.
+ * @param string $name Its name.
+ * @param string $why  Why.
+ * @return array
+ */
+function wpshq_backup_left_out_name( $what, $name, $why ) {
+	return array(
+		'what' => $what,
+		'root' => null,
+		'path' => $name,
+		'why'  => $why,
+	);
 }
 
 /**
@@ -378,6 +746,21 @@ function wpshq_restore_is_https() {
 }
 
 /**
+ * Whether an address is on this computer or a local network, where plain http is all there is. The app has the same list.
+ *
+ * @param string $url Address.
+ * @return bool
+ */
+function wpshq_restore_is_local( $url ) {
+	// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- no WordPress
+	$host = trim( strtolower( (string) parse_url( $url, PHP_URL_HOST ) ), '[]' );
+	if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
+		return ! filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
+	}
+	return 'localhost' === $host || preg_match( '/\.(local|localhost|test|internal|lan|home\.arpa)$/D', $host );
+}
+
+/**
  * What the connector wrote down about the site, or null when the working folder is gone.
  *
  * @param string $work Working folder.
@@ -387,6 +770,55 @@ function wpshq_restore_site( $work ) {
 	$text = @file_get_contents( $work . '/site.php' );
 	$site = false === $text ? null : json_decode( (string) strstr( $text, "\n" ), true );
 	return is_array( $site ) ? $site : null;
+}
+
+/**
+ * The files that keep visitors out of a folder: name => content.
+ *
+ * @return array<string, string>
+ */
+function wpshq_kept_guards() {
+	return array(
+		'index.php'  => "<?php\n// Silence is golden.\n",
+		// RedirectMatch too: a kept plugin's own .htaccess can grant access again, but not take a redirect away.
+		'.htaccess'  => "<IfModule mod_authz_core.c>\n\tRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n\tOrder deny,allow\n\tDeny from all\n</IfModule>\n<IfModule mod_alias.c>\n\tRedirectMatch 403 ^\n</IfModule>\n",
+		'web.config' => "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n\t<system.webServer>\n\t\t<security>\n\t\t\t<authorization>\n\t\t\t\t<remove users=\"*\" roles=\"\" verbs=\"\" />\n\t\t\t\t<add accessType=\"Deny\" users=\"*\" />\n\t\t\t</authorization>\n\t\t</security>\n\t</system.webServer>\n</configuration>\n",
+	);
+}
+
+/**
+ * Makes the working folder, closed to visitors like the one with kept versions, and writes down what the site is.
+ *
+ * @param string $work  Folder.
+ * @param array  $about Like wpshq_restore_about_site().
+ * @return bool
+ */
+function wpshq_restore_make_work( $work, $about ) {
+	if ( ! is_dir( $work ) && ! @mkdir( $work, 0700 ) ) {
+		return false;
+	}
+	foreach ( wpshq_kept_guards() as $name => $text ) {
+		if ( strlen( $text ) !== @file_put_contents( $work . '/' . $name, $text, LOCK_EX ) ) {
+			return false;
+		}
+	}
+	@unlink( $work . '/tries' );
+	return wpshq_restore_note( $work, $about ) && wpshq_backup_is_real( $work );
+}
+
+/**
+ * Writes down what the site is, in a PHP file that ends at once: it can hold the database's password, and nginx reads no
+ * .htaccess.
+ *
+ * @param string $work  Working folder.
+ * @param array  $about Like wpshq_restore_about_site().
+ * @return bool
+ */
+function wpshq_restore_note( $work, $about ) {
+	$json = json_encode( $about ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+	$new  = $work . '/site.new.php';
+	$text = "<?php exit; ?>\n" . $json;
+	return false !== $json && false !== @file_put_contents( $new, '' ) && chmod( $new, 0600 ) && strlen( $text ) === @file_put_contents( $new, $text ) && rename( $new, $work . '/site.php' );
 }
 
 /**

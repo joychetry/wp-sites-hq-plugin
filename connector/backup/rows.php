@@ -69,92 +69,28 @@ function wpshq_backup_reading( $read ) {
 }
 
 /**
- * What the database has for this site, and what it has that is left out.
+ * What the database has for this site, see wpshq_backup_tables_of().
  *
  * @param mysqli $db Connection.
- * @return array{tables: array<string, array>, left_out: array[]} Tables as information_schema.TABLES lists them.
+ * @return array{tables: array<string, array>, left_out: array[]}
  */
 function wpshq_backup_site_tables( $db ) {
-	global $wpdb;
-	$prefix = $wpdb->base_prefix;
-	// Where the server ignores the case of table names, "WP_posts" may be stored as "wp_posts".
-	$fold  = '0' !== (string) wpshq_backup_query( $db, 'SELECT @@lower_case_table_names' )->fetch_row()[0];
-	$plain = function ( $name ) use ( $fold ) {
-		return $fold ? strtolower( $name ) : $name;
-	};
-	$found = array();
-	$rest  = array();
-	foreach ( wpshq_backup_all( $db, 'SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS, DATA_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()' ) as $row ) {
-		if ( wpshq_restore_is_own_table( $row['table_name'] ) ) {
-			continue; // Old and new tables of a restore: gone in a day.
-		}
-		if ( str_starts_with( $plain( $row['table_name'] ), $plain( $prefix ) ) ) {
-			$found[ $plain( $row['table_name'] ) ] = $row;
-		} else {
-			$rest[ $plain( $row['table_name'] ) ] = $row;
-		}
-	}
-	// Another WordPress whose prefix starts with ours ("wp_" and "wp_shop_"). All four, because a plugin may well have a
-	// table called wp_something_options. "wp_2_" is a site of this network.
-	$others = array();
-	foreach ( array_keys( $found ) as $name ) {
-		$name  = (string) $name;
-		$other = substr( $name, 0, -strlen( 'options' ) );
-		if ( str_ends_with( $name, 'options' ) && $other !== $plain( $prefix ) && isset( $found[ $other . 'posts' ], $found[ $other . 'postmeta' ], $found[ $other . 'term_taxonomy' ] )
-			&& ! ( is_multisite() && preg_match( '/^\d+_$/D', substr( $other, strlen( $prefix ) ) ) ) ) {
-			$others[] = $other;
-		}
-	}
-	$out = array(
-		'tables'   => array(),
-		'left_out' => array(),
-	);
-	foreach ( $found as $name => $row ) {
-		$why = 'VIEW' === $row['table_type'] || 'SEQUENCE' === $row['table_type'] ? strtolower( $row['table_type'] ) : '';
-		foreach ( $others as $other ) {
-			$why = str_starts_with( (string) $name, $other ) ? 'other_site' : $why;
-		}
-		if ( '' === $why ) {
-			$out['tables'][ $row['table_name'] ] = $row;
-		} else {
-			$out['left_out'][] = wpshq_backup_left_out_name( 'other_site' === $why ? 'table' : $why, $row['table_name'], $why );
-		}
-	}
-	// CUSTOM_USER_TABLE and CUSTOM_USER_META_TABLE can name any table, also one that several sites share.
-	foreach ( array( $wpdb->users, $wpdb->usermeta ) as $name ) {
-		$row = $rest[ $plain( $name ) ] ?? null;
-		if ( isset( $found[ $plain( $name ) ] ) ) {
-			continue;
-		}
-		if ( $row && 'BASE TABLE' === $row['table_type'] && wpshq_backup_users_alone( $db, ( $found + $rest )[ $plain( $wpdb->usermeta ) ] ?? null ) ) {
-			$out['tables'][ $row['table_name'] ] = $row;
-		} else {
-			$out['left_out'][] = wpshq_backup_left_out_name( 'table', $name, $row ? 'shared_users' : 'other_database' );
-		}
-		unset( $rest[ $plain( $name ) ] );
-	}
-	foreach ( $rest as $row ) {
-		$out['left_out'][] = wpshq_backup_left_out_name( in_array( $row['table_type'], array( 'VIEW', 'SEQUENCE' ), true ) ? strtolower( $row['table_type'] ) : 'table', $row['table_name'], 'other_prefix' );
-	}
-	return $out;
+	return wpshq_backup_tables_of( $db, wpshq_backup_whose() );
 }
 
 /**
- * Whether users with another prefix belong to this site alone. Every site keeps a user's role under its own prefix, so
- * what else is in there tells. A plugin's name that looks like another site's counts as one: then the tables are only named.
+ * Whose tables those are, for the functions that also work without WordPress.
  *
- * @param mysqli     $db   Connection.
- * @param array|null $meta The table of user details, when it is in this database.
- * @return bool
+ * @return array{prefix: string, users: string, usermeta: string, multisite: bool}
  */
-function wpshq_backup_users_alone( $db, $meta ) {
+function wpshq_backup_whose() {
 	global $wpdb;
-	if ( ! $meta ) {
-		return false;
-	}
-	$keys = array_column( wpshq_backup_query( $db, 'SELECT DISTINCT meta_key FROM ' . wpshq_backup_name( $meta['table_name'] ) . " WHERE meta_key LIKE '%capabilities'" )->fetch_all(), 0 );
-	$ours = preg_grep( '/^' . preg_quote( $wpdb->base_prefix, '/' ) . ( is_multisite() ? '(\d+_)?' : '' ) . 'capabilities$/D', $keys );
-	return $keys && count( $ours ) === count( $keys );
+	return array(
+		'prefix'    => $wpdb->base_prefix,
+		'users'     => $wpdb->users,
+		'usermeta'  => $wpdb->usermeta,
+		'multisite' => is_multisite(),
+	);
 }
 
 /**
@@ -165,23 +101,6 @@ function wpshq_backup_users_alone( $db, $meta ) {
  */
 function wpshq_backup_has_snapshot( $row ) {
 	return 'innodb' === strtolower( (string) $row['engine'] );
-}
-
-/**
- * An entry of left_out that is not a file.
- *
- * @param string $what table, rows (the table comes without them), view, sequence, trigger, procedure, function or event.
- * @param string $name Its name.
- * @param string $why  Why.
- * @return array
- */
-function wpshq_backup_left_out_name( $what, $name, $why ) {
-	return array(
-		'what' => $what,
-		'root' => null,
-		'path' => $name,
-		'why'  => $why,
-	);
 }
 
 /**

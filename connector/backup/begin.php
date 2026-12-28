@@ -55,20 +55,6 @@ function wpshq_restore_about_site() {
 	);
 }
 
-/**
- * Whether an address is on this computer or a local network, where plain http is all there is. The app has the same list.
- *
- * @param string $url Address.
- * @return bool
- */
-function wpshq_restore_is_local( $url ) {
-	$host = trim( strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ), '[]' );
-	if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
-		return ! filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
-	}
-	return 'localhost' === $host || preg_match( '/\.(local|localhost|test|internal|lan|home\.arpa)$/D', $host );
-}
-
 add_action( 'wp_abilities_api_init', 'wpshq_register_restore_abilities' );
 function wpshq_register_restore_abilities() {
 	$text = array( 'type' => 'string' );
@@ -162,30 +148,6 @@ function wpshq_execute_restore_begin( $input ) {
 		'work_ready' => $ready,
 		'free_bytes' => false === $free ? null : (int) $free,
 	);
-}
-
-/**
- * Makes the working folder, closed to visitors like the one with kept versions, and writes down what the site is.
- *
- * @param string $work  Folder.
- * @param array  $about From wpshq_restore_about_site().
- * @return bool
- */
-function wpshq_restore_make_work( $work, $about ) {
-	if ( ! is_dir( $work ) && ! @mkdir( $work, 0700 ) ) {
-		return false;
-	}
-	require_once dirname( __DIR__ ) . '/kept-versions.php';
-	// In a PHP file that ends at once: it can hold the database's password, and nginx reads no .htaccess.
-	$files = wpshq_kept_guards() + array( 'site.php' => "<?php exit; ?>\n" . wp_json_encode( $about ) );
-	foreach ( $files as $name => $text ) {
-		if ( strlen( $text ) !== @file_put_contents( $work . '/' . $name, $text, LOCK_EX ) ) {
-			return false;
-		}
-	}
-	chmod( $work . '/site.php', 0600 );
-	@unlink( $work . '/tries' );
-	return wpshq_backup_is_real( $work );
 }
 
 /**
