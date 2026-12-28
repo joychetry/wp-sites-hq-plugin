@@ -106,9 +106,10 @@ function wpshq_execute_restore_begin( $input ) {
 	$roots = wpshq_backup_roots();
 	$work  = wpshq_backup_real( WP_CONTENT_DIR ) . '/wpshq-restore-' . $input['work'];
 	wpshq_restore_prune();
-	// One restore at a time. The same one may get a new door: its file ended or closed itself.
+	// One restore at a time. The same one may get a new door: its file ended or closed itself. Not one a person put there:
+	// that is undone by other rules.
 	$other = array_diff( wpshq_restore_folders(), array( $work ) );
-	if ( $other || ( ! is_dir( $work ) && wpshq_restore_doors() ) ) {
+	if ( $other || ( ! is_dir( $work ) && wpshq_restore_doors() ) || ! empty( wpshq_restore_site( $work )['hand'] ) ) {
 		return $no( 'cm_restore_open', __( 'Another restore of this site isn\'t finished.', 'wp-sites-hq' ) );
 	}
 	$code = (string) file_get_contents( __DIR__ . '/restore.php' );
@@ -222,7 +223,9 @@ function wpshq_restore_prune( $now = false ) {
 	$stay = array_filter( $folders, fn( $work ) => ! wpshq_restore_may_end( $work ) );
 	$ends = 0;
 	foreach ( wpshq_restore_doors() as $file ) {
-		$until = preg_match( '/^const WPSHQ_RESTORE_EXPIRES = (\d+);/m', (string) file_get_contents( $file ), $found ) ? (int) $found[1] : 0;
+		$code  = (string) file_get_contents( $file );
+		$until = preg_match( '/^const WPSHQ_RESTORE_EXPIRES = (\d+);/m', $code, $found ) ? (int) $found[1] : 0;
+		$until = preg_match( '/^const WPSHQ_RESTORE_WORK    = \'.*([0-9a-f]{32})\';/m', $code, $found ) ? wpshq_restore_ends( $until, wpshq_backup_real( WP_CONTENT_DIR ) . '/wpshq-restore-' . $found[1] ) : $until;
 		if ( $now || ( $until <= time() && ! $stay ) ) {
 			unlink( $file );
 		} else {
@@ -235,7 +238,7 @@ function wpshq_restore_prune( $now = false ) {
 			$c     = wpshq_restore_context( $work, $site ? $site : wpshq_restore_about_site(), $wpdb->dbh );
 			$phase = wpshq_restore_journal( $c )['phase'];
 			// A door that closed itself after wrong secrets leaves the rest its day.
-			if ( ! in_array( $phase, array( 'F', 'R' ), true ) && ( $now || (int) @filemtime( $work . '/site.php' ) < time() - DAY_IN_SECONDS ) ) {
+			if ( ! in_array( $phase, array( 'F', 'R' ), true ) && ( $now || wpshq_restore_ends( (int) @filemtime( $work . '/site.php' ) + DAY_IN_SECONDS, $work ) < time() ) ) {
 				try {
 					wpshq_restore_end( $c, 'S' === $phase || 'K' === $phase ? 'K' : 'X' );
 				} catch ( Exception $e ) {

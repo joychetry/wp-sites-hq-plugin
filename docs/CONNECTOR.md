@@ -172,8 +172,15 @@ They hand out `wp-config.php` and every row, so read this before changing them.
   `row_too_large`, `line_break_in_name`, `timeout`. They never stop the rest of
   the answer. A table named twice in one request is refused (`cm_backup_twice`).
 - **Needs** `$wpdb->dbh` to be `mysqli` on MySQL or MariaDB.
+- **`layout`** in `backup-start` is what a restore has to know when the site is
+  down: `address` (`site_url()`), `users` and `usermeta` (the names of the two
+  tables), and `folders`: `wordpress`, `content`, `uploads`, `plugins`,
+  `mu-plugins`, `themes` and `config` (where `wp-config.php` is), each as a path
+  from the WordPress folder: `wp-content`, `../app`, or empty for that folder
+  itself. A place that is in no backup is null. The app keeps it with the backup.
 - **`people`** in `backup-start`: `last`, the highest user id, and `admins`, the
-  administrators with `id` and `login`, or null when the site can't read its users. The app keeps it with the backup, to
+  administrators with `id` and `login` (on a network those who manage it, and
+  the administrators of each site), or null when the site can't read its users. The app keeps it with the backup, to
   name who gets that role back in a restore.
 - **`since`** (Unix time, optional) makes `backup-start` also answer `gained`:
   how many `posts` (pages and the post types of plugins too), `media` files,
@@ -266,7 +273,9 @@ The copy in the plugin has no secret and answers 404.
   that was ended since stays ended, one that is in use goes on with the rights it
   has now. If the restore gives its user back a role with more rights, the
   connection is left out; the app's own stays. Approvals that wait or were given,
-  allowances and links to sign in end.
+  allowances and links to sign in end. When the users are kept in another database
+  nobody can tell who gains rights, so no connection goes on, not after an undo
+  either.
 - **Foreign keys** keep their names only on MariaDB 12.1 and later. Elsewhere a
   name can be used once in a database, and both tables are there, so the server
   gives new ones.
@@ -290,7 +299,81 @@ The copy in the plugin has no secret and answers 404.
   `tied`, `names_missing`, `switched`, `not_switched`, `ended`, `in_use`, `cant_rename`, `no_database`,
   `database`, `unknown_session`, `unknown_collation`, `unknown_charset`,
   `unknown_engine`, `row_format`, `row_count`, `row_too_large`, `internal`.
-- **Not on a network** of sites (`cm_restore_network`).
+- **A network of sites** is restored as a whole, from its main site, by whoever
+  has `manage_network`. On another site `restore-begin` says where
+  (`cm_network_site`). A site made since the backup goes, one deleted since comes
+  back, and `gained` counts all sites. What a connection may do is one list for
+  the network, its sign-in belongs to one site: whoever gets more rights on any
+  site, or over the network, brings no connection along on any of them. A site that
+  comes back lets no app in until somebody turns that on there again; so does one
+  whose number belongs to another site when it comes back, also in an undo. While a
+  restore is open, updates wait and tools are refused on every site.
+
+### Restoring a site that is down
+
+A site that answers with an error, is empty or lost its plugin has no
+`restore-begin`. Then the app fills in the constants of `restore.php` itself, and a
+person puts it next to `wp-config.php` as `wpshq-restore-<32 hex>.php`. It needs
+nothing else there: no WordPress, no `wp-content`, no tables. All of the above
+applies, with these differences.
+
+- **The constants.** `WPSHQ_RESTORE_SECRET` and `WPSHQ_RESTORE_EXPIRES` as above.
+  `WPSHQ_RESTORE_WORK` is only the 32 hex digits: the file finds `wp-content`
+  itself. `WPSHQ_RESTORE_HAND` is base64 of JSON: `url`, `https`, `prefix`,
+  `users`, `usermeta`, `multisite` and `layout`, all from the backup. No password
+  and no secret. A value that isn't what it has to be: `bad_file` to everything.
+- **Who.** Also only for requests to the host of `url`, with its port if it names
+  one; `www.` is another host. Plain http only if `https` is false and the address
+  is local. A wrong secret before `open` can't be counted, so it deletes the file.
+- **When it goes.** Nobody can put a new file there unasked, so a restore that is
+  switched has 24 hours from then on, whatever `WPSHQ_RESTORE_EXPIRES` says;
+  `expires` in `state` tells. After that the rule above holds: it goes if the app
+  said that the site is well, and stays otherwise. When the file may not delete itself, `keep` and
+  `discard` answer `file_left: true`, and a person has to do it. Until then it
+  goes on answering nobody but the app.
+- **`open`** comes first, and can be repeated. It makes the working folder, and the
+  folders of `layout` that are missing. An undo empties those again, a `discard`
+  removes them. It answers `outside` (folders outside the WordPress folder that a
+  restore would write to, for a person to confirm), `here` (`wordpress`, `config`:
+  whether there are some) and `php`. It refuses with `outside` when a folder is
+  neither in the WordPress folder nor in the one around it, or belongs to another
+  WordPress; with `other_restore` when another one is switched or half way; with
+  `not_writable`.
+- **`login`** (`config`: the backup's `wp-config.php` as a piece; `typed`:
+  `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`; both optional) tries the login of
+  the `wp-config.php` on the site, of the backup's, and the typed one. For `site`,
+  `backup` and `typed` it answers null or `name`, `host`, `user`, `prefix`,
+  `opens`, `number` (the server's error) and `tables` (how many of the backup's
+  prefix are there). `wp-config.php` is read, never run. Nothing is written down.
+- **`use`** (`which`: `site`, `backup` or `typed`, with `config` and `typed` as for
+  `login`; `replace`: true for the backup's `wp-config.php` in any case) chooses.
+  A typed password is written down nowhere: send `typed` with every request from
+  then on, or the ones that need the database answer `need_login`. `config` in the
+  answer says what becomes of `wp-config.php`. `keep`: the one on the site opens
+  that database with the backup's prefix, and stays. `backup`: the backup's comes
+  in. `changed`: the same with the chosen login, which is written at the switch
+  into its place and nowhere else. `elsewhere`: the backup's takes its login from
+  somewhere else, or names it twice, and goes in as it is. For all but `keep` the
+  plan needs a line for `wp-config.php`, with the backup's file. `switch` checks
+  that the site ends up with the one that was decided on (`other_config`,
+  `missing_part`), and that it opens the chosen database.
+- **`files`** (`root`, `after`, `limit`), **`tables`** (`tables`, `left_out`) and
+  **`gained`** (`since`, `last_user`; answers `gained`, `ties` and `people`, each
+  null without tables) tell what the backup tools tell.
+- **Tables of another prefix** are somebody else's, also those of a fresh WordPress
+  in the same place: they are not listed, and stay.
+- **Sign-ins.** A site that is down can't say which were still good, and some may be
+  of whoever broke in. So after a restore of the database by hand there are none,
+  neither from the backup nor from the tables that were there: no session,
+  Application Password, connection of an app, allowance or link to sign in, and
+  approvals have ended. The app signs in again, also while the restore is open. An
+  undo brings the old tables back as they were, but without sessions. A restore of
+  files alone changes nothing about sign-ins.
+- **Not restored:** a `wp-content` that is itself a link, which isn't in a backup
+  either, and the mode of folders outside WordPress that are roots themselves.
+- **More errors:** `bad_file`, `outside`, `other_restore`, `need_login`,
+  `other_database` (the login of the database that was chosen before is needed, to
+  take away what was sent there), `config_unreadable`.
 
 Three meta keys any ability can use:
 

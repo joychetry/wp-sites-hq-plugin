@@ -9,7 +9,7 @@ if [[ -z $(wpe 'echo is_multisite() ? 1 : "";') ]]; then
 fi
 . "$(dirname "$0")/backup-lib.sh"
 . "$(dirname "$0")/restore-lib.sh"
-snap() { rs snapshot "$SITE_ROOT" "$WORK/$1" >/dev/null; }
+. "$(dirname "$0")/restore-hand-lib.sh"
 differs() { rs differs "$WORK/$1" "$WORK/$2" | jq -r 'join(" ")'; }
 sub() { (cd "$SITE_ROOT" && $WP_CMD --url="$SITE/$1" eval "$2" 2>/dev/null); } # SITE PHP
 new_site() { (cd "$SITE_ROOT" && $WP_CMD site create --slug="$1" --porcelain 2>/dev/null); sub "$1" 'update_option("cm_mcp_enabled", 1); update_option("permalink_structure", "/%postname%/"); flush_rewrite_rules(); WPSHQ_MCP_OAuth::install(); WPSHQ_AI_Activity_Log::init();' >/dev/null; }
@@ -116,6 +116,23 @@ PY
 rs begin >/dev/null; rs send "$WORK/b" >/dev/null; check 'a backup of before a site had apps can be restored' "$(rs switch)" '{"done": true}'
 curl -s "$SITE/" >/dev/null; check 'and the app connected there since goes on' "$(works two "$STILL")" works
 check 'keep' "$(rs keep)" '{"done": true}'
+
+# --- The same network dead: no file and no table, and the restore file put there by hand
+curl -s "$SITE/" >/dev/null; wpe "update_site_option('wpshq_mcp_parked', ['x']);" >/dev/null; sub two "update_option('cm_ai_similar_x', 5);" >/dev/null
+check 'before: connections on two sites' "$(works two "$STILL") $(works '' "$BK_TOKEN")" 'works works'
+rs backup "$WORK/d" >/dev/null; snap whole; dump wp >"$WORK/wp.sql"; load wp_was "$WORK/wp.sql"
+mariadb_sql -N -B wp_was -e "SHOW TABLES" | sed -n 's/^\(wp_\([0-9]*_\)\?\)cm_mcp_oauth_tokens$/\1/p' >"$WORK/prefixes"
+while read -r x; do echo "DELETE FROM ${x}cm_mcp_oauth_tokens; DELETE FROM ${x}options WHERE option_name IN ('wpshq_mcp_parked', 'cm_ai_similar_x');"; done <"$WORK/prefixes" | mariadb_sql --force wp_was 2>/dev/null # one of a site that was deleted has no options
+mariadb_sql wp_was -e "DELETE FROM wp_usermeta WHERE meta_key IN ('session_tokens', '_application_passwords') OR meta_key LIKE 'cm\\_mcp\\_%'; DELETE FROM wp_sitemeta WHERE meta_key = 'wpshq_mcp_parked'"
+dead; rs hand "$WORK/d" "$SITE_ROOT" >/dev/null; ask '{"do":"open"}' >/dev/null
+check 'by hand: the wp-config.php of the backup makes it a network' "$(rs use backup "$WORK/d" | jq -c .use)" '{"config":"backup"}'
+rs send "$WORK/d" >/dev/null; check 'by hand: switched' "$(rs switch)" '{"done": true}'; snap restored
+check 'by hand: every file' "$(files_differ whole restored | grep -v '^wp_')" ''
+check 'by hand: every table of every site, but for the sign-ins' "$(diff <(tables_of wp_was) <(tables_of wp)) $(BUT=$(sed 's/$/cm_ai_log/' "$WORK/prefixes" | xargs) compare_db wp_was | grep -v ' tables$') $(wc -l <"$WORK/prefixes")" '  4'
+check 'by hand: the sites answer, and no app is let in on any' "$(code "$SITE/") $(code "$SITE/two/") $(works two "$STILL") $(works '' "$BK_TOKEN")" '200 200 refused refused'
+check 'by hand: undone, nothing is there' "$(rs undo) $(rs discard) $(ls -A "$SITE_ROOT") $(sql 'SHOW TABLES' | wc -l)" '{"done": true} {"done": true, "file_left": false}  0'
+rs hand "$WORK/d" "$SITE_ROOT" >/dev/null; ask '{"do":"open"}' >/dev/null; rs use backup "$WORK/d" >/dev/null; rs send "$WORK/d" >/dev/null; rs switch >/dev/null
+check 'by hand: once more, and kept' "$(rs keep)" '{"done": true, "file_left": false}'; mariadb_sql -e 'DROP DATABASE wp_was'
 
 # --- What the plugin planned goes with it, on every site
 sub two 'wp_schedule_event(time() + 999, "daily", "wpshq_restore_prune");' >/dev/null

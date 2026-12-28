@@ -428,16 +428,8 @@ function wpshq_execute_backup_start( $input = array() ) {
 	} catch ( RuntimeException $e ) {
 		return wpshq_backup_database_error();
 	}
-	try {
-		// Who may manage the site now: a restore of this backup says who gets that back.
-		$people = array(
-			'last'   => (int) wpshq_backup_query( $wpdb->dbh, 'SELECT MAX(ID) FROM ' . wpshq_backup_name( $wpdb->users ) )->fetch_row()[0],
-			'admins' => wpshq_restore_administrators( $wpdb->dbh, $site ),
-		);
-	} catch ( RuntimeException $e ) {
-		$people = null; // They are kept in another database, and not in the backup either.
-	}
-	$roots = array();
+	$people = wpshq_restore_people( $wpdb->dbh, $site ); // Null: they are kept in another database, and not in the backup either.
+	$roots  = array();
 	foreach ( wpshq_backup_roots() as $id => $dir ) {
 		$roots[] = array(
 			'id'       => $id,
