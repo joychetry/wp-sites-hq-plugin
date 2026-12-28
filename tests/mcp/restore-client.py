@@ -79,7 +79,7 @@ def note(**more):
 
 
 def hand(d, root, work=None, hours=1):
-    """The file as the app makes it: the plugin's own copy with four values filled in."""
+    """The file as the app makes it: the plugin's own copy with four values filled in and without its guard."""
     with open(d + "/backup.json") as h:
         start = json.load(h)["start"]
     layout = start["layout"]
@@ -88,6 +88,9 @@ def hand(d, root, work=None, hours=1):
     secret, work, name = secrets.token_hex(32), work or secrets.token_hex(16), f"wpshq-restore-{secrets.token_hex(16)}.php"
     with open(HERE + "/../../connector/backup/restore.php") as h:
         code = h.read()
+    guard = "if ( ! defined( 'ABSPATH' ) ) {\n\theader( 'Cache-Control: no-store' );\n\theader_remove( 'X-Powered-By' );\n\thttp_response_code( 404 );\n\texit;\n}\n"
+    assert code.count(guard) == 1, "guard"
+    code = code.replace(guard, "")
     for const, empty, value in (("SECRET ", "''", f"'{hashlib.sha256(secret.encode()).hexdigest()}'"), ("EXPIRES", "0", str(int(time.time() + hours * 3600))), ("WORK   ", "''", f"'{work}'"), ("HAND", "''", f"'{base64.b64encode(json.dumps(known).encode()).decode()}'")):
         assert code.count(f"const WPSHQ_RESTORE_{const} = {empty};") == 1, const
         code = code.replace(f"const WPSHQ_RESTORE_{const} = {empty};", f"const WPSHQ_RESTORE_{const} = {value};")

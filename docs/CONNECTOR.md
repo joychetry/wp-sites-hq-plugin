@@ -202,7 +202,8 @@ backup tools are refused to, by the same code. It copies
 folder, with the SHA-256 of the app's secret and an end time at most 24 hours
 away, and makes the working folder `wp-content/wpshq-restore-<32 hex>/`. The
 file works without WordPress, because the site's own code is what gets replaced.
-The copy in the plugin has no secret and answers 404.
+The copy in the plugin has no secret, and a guard at its top that answers 404.
+`restore-begin` leaves the guard out, and writes no file when it can't.
 
 - **The door.** `POST` with the secret in `X-WPSHQ-Restore`, JSON both ways.
   Everything else gets an empty 404: another method, a wrong secret, plain http
@@ -317,6 +318,8 @@ person puts it next to `wp-config.php` as `wpshq-restore-<32 hex>.php`. It needs
 nothing else there: no WordPress, no `wp-content`, no tables. All of the above
 applies, with these differences.
 
+- **The guard** at the top (`if ( ! defined( 'ABSPATH' ) )` with its five lines) is left
+  out, or the file answers nobody. Each of the five pieces has to be there exactly once.
 - **The constants.** `WPSHQ_RESTORE_SECRET` and `WPSHQ_RESTORE_EXPIRES` as above.
   `WPSHQ_RESTORE_WORK` is only the 32 hex digits: the file finds `wp-content`
   itself. `WPSHQ_RESTORE_HAND` is base64 of JSON: `url`, `https`, `prefix`,

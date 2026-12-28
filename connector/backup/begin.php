@@ -114,6 +114,8 @@ function wpshq_execute_restore_begin( $input ) {
 	}
 	$code = (string) file_get_contents( __DIR__ . '/restore.php' );
 	foreach ( array(
+		// The guard that closes the plugin's own copy: with it the new file could never answer.
+		"if ( ! defined( 'ABSPATH' ) ) {\n\theader( 'Cache-Control: no-store' );\n\theader_remove( 'X-Powered-By' );\n\thttp_response_code( 404 );\n\texit;\n}\n" => '',
 		"const WPSHQ_RESTORE_SECRET  = '';" => "const WPSHQ_RESTORE_SECRET  = '" . $input['secret_sha256'] . "';",
 		'const WPSHQ_RESTORE_EXPIRES = 0;'  => 'const WPSHQ_RESTORE_EXPIRES = ' . (int) $input['expires_at'] . ';',
 		"const WPSHQ_RESTORE_WORK    = '';" => 'const WPSHQ_RESTORE_WORK    = ' . var_export( $work, true ) . ';', // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- writes a string as PHP
