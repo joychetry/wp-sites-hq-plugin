@@ -53,6 +53,10 @@ connector library in `connector/` has its own version, named in each entry.
   database stopped half way.
 - Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
   backed up this way, and are told so.
+- Fixed: connecting WP Sites HQ or an AI app works on a site where another plugin
+  sends everybody to one page after the login. The login now goes on to the page
+  that asks whether to connect. Logins for anything else go where that plugin
+  says.
 - Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in
   safe mode, it now also loads the pages you choose, such as your shop or
   contact page, and the part of WordPress other apps talk to. If the update

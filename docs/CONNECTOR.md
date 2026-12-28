@@ -70,6 +70,17 @@ The connector never calls host code by name. A host registers callbacks instead:
   } );
   ```
 
+## Signing in to connect an app
+
+New in 1.2.0. The consent page is `admin.php?page=cm-mcp-authorize`, and who isn't
+signed in gets there through `wp-login.php`. The connector hooks `login_redirect`
+at `PHP_INT_MAX`: when the login was asked for with that address (scheme `http` or
+`https`; host, port, path and `page` exactly this site's), it goes there whatever
+another plugin says. Any other address is left to them. Nothing is stored, and
+the page checks the request, the user and the nonce as always. A plugin that
+redirects and ends the request itself, for example in `wp_login`, still wins: the
+page has to be opened again.
+
 ## Safe updates and kept versions
 
 New in 1.1.0. `connector/safe-updates.php` replaces a plugin or theme, checks
