@@ -50,10 +50,11 @@ rs send "$WORK/b" >/dev/null; check 'without tables: switched' "$(rs switch)" '{
 rs undo >/dev/null; rs discard >/dev/null; snap after; check 'without tables: undone, there are none' "$(rs differs "$WORK/before" "$WORK/after")" '[]'
 
 # --- Only the files are gone. The tables hold sign-ins of today, and nobody can say which of them are good.
-revive; stranger; find "$SITE_ROOT" -mindepth 1 -delete; snap before
+revive; ADMINS=$(sql "SELECT u.user_login FROM wp_users u JOIN wp_usermeta m ON m.user_id = u.ID WHERE m.meta_key = 'wp_capabilities' AND m.meta_value LIKE '%\"administrator\"%'" | jq -Rnc '[inputs, "cm_stranger"] | sort')
+stranger; find "$SITE_ROOT" -mindepth 1 -delete; snap before
 rs hand "$WORK/b" "$SITE_ROOT" >/dev/null; ask '{"do":"open"}' >/dev/null
 check 'without files: its tables are found' "$(rs use backup "$WORK/b" | jq -c '[.backup.tables > 12, .use.config]')" '[true,"backup"]'
-check 'without files: who manages the site now is told' "$(ask "{\"do\":\"gained\",\"since\":$BACKED}" | jq -c '[(.people.admins | map(.login) | sort), (.gained.admins | sort), .ties.tables]')" '[["admin","cm_stranger"],["cm_stranger"],[]]'
+check 'without files: who manages the site now is told' "$(ask "{\"do\":\"gained\",\"since\":$BACKED}" | jq -c '[(.people.admins | map(.login) | sort), (.gained.admins | sort), .ties.tables]')" "[$ADMINS,[\"cm_stranger\"],[]]"
 rs send "$WORK/b" >/dev/null; check 'without files: switched' "$(rs switch)" '{"done": true}'; snap restored
 check 'without files: they are all back' "$(files_differ original restored)" ''; whole 'without files: so are the tables, and no sign-in of today came along'
 rs undo >/dev/null; rs discard >/dev/null; snap after

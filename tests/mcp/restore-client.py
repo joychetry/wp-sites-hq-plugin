@@ -285,6 +285,8 @@ def finish(do):
     while True:
         a = sure(ask(do))
         if a["done"]:
+            if do == "discard" and "config" in door():
+                note(config=None)  # The site has its own wp-config.php again, and a snapshot compares its time too.
             return a
 
 

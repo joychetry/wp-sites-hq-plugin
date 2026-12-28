@@ -17,6 +17,7 @@ rs_site() {
     rm -f "$SITE_ROOT/cm-new-waf.php"; echo '<?php // waf' >"$SITE_ROOT/cm-waf.php"; echo '<?php // both, old' >"$SITE_ROOT/cm-append.php"
     printf "auto_prepend_file = '%s'\nauto_append_file = %s ; both\n" "$SITE_ROOT/cm-waf.php" "$SITE_ROOT/cm-append.php" >"$SITE_ROOT/.user.ini"; echo '# the backup' >"$SITE_ROOT/.htaccess"; echo '# below' >"$u/.htaccess"
     chmod 640 "$u/was-file"; touch -d '2001-02-03 04:05:06' "$u/was-file"; chmod 750 "$u/2026/empty"
+    sql "DELETE m FROM wp_usermeta m JOIN wp_users u ON u.ID = m.user_id WHERE u.user_login = 'later'; DELETE FROM wp_users WHERE user_login = 'later'" # who came with the damage of a suite before this one
     sql "DROP TABLE IF EXISTS wp_cm_line, wp_cm_order, wp_cm_old, wp_cm_later;
         CREATE TABLE wp_cm_order (id INT PRIMARY KEY AUTO_INCREMENT, who VARCHAR(50) NOT NULL, total DECIMAL(9,2)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
         CREATE TABLE wp_cm_line (id INT PRIMARY KEY AUTO_INCREMENT, order_id INT NOT NULL, what TEXT, twice INT GENERATED ALWAYS AS (CHAR_LENGTH(what)) STORED, CONSTRAINT wp_cm_line_ibfk_1 FOREIGN KEY (order_id) REFERENCES wp_cm_order (id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
