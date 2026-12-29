@@ -55,13 +55,9 @@ function wpshq_backup_roots() {
 			if ( null === $real || ! is_dir( $real . '/' ) ) {
 				continue;
 			}
-			foreach ( $roots as $root ) {
-				if ( wpshq_backup_inside( $real, $root ) ) {
-					continue 2;
-				}
-			}
 			$roots[ $id ] = $real;
 		}
+		$roots = wpshq_backup_outer( $roots );
 		// The same test as wp-load.php.
 		$up = dirname( ABSPATH );
 		if ( ! file_exists( ABSPATH . 'wp-config.php' ) && file_exists( $up . '/wp-config.php' ) && ! file_exists( $up . '/wp-settings.php' ) ) {
@@ -86,67 +82,42 @@ function wpshq_backup_places() {
 		foreach ( array( ABSPATH . 'wp-admin', ABSPATH . 'wp-includes', WP_PLUGIN_DIR, WPMU_PLUGIN_DIR, get_theme_root() ) as $dir ) {
 			$own[] = (string) wpshq_backup_real( $dir );
 		}
-		$places = array(
-			'left_out' => array(
-				$content . '/cache'               => 'cache',
-				$content . '/upgrade'             => 'temporary',
-				$content . '/upgrade-temp-backup' => 'temporary',
-				$content . '/updraft'             => 'other_backups',
-				$content . '/ai1wm-backups'       => 'other_backups',
-				$content . '/backups-dup-lite'    => 'other_backups',
-				$content . '/backups-dup-pro'     => 'other_backups',
-				$content . '/wpvividbackups'      => 'other_backups',
-				$site . '/wp-snapshots'           => 'other_backups',
-				wpshq_backup_real( WP_PLUGIN_DIR ) . '/all-in-one-wp-migration/storage' => 'other_backups',
-			),
-			'own'      => array_filter( $own ),
-			'content'  => $content,
-			'uploads'  => $uploads,
-		);
+		$places = wpshq_backup_make_places( $site, $content, $uploads, (string) wpshq_backup_real( WP_PLUGIN_DIR ), $own );
 	}
 	return $places;
 }
 
 /**
- * Up to $count names in a folder after a name, sorted by their bytes. Never holds the whole folder: one can have
- * hundreds of thousands of files.
+ * What a backup has to know to be put back where nothing answers any more: the site's address, its users' tables, and where
+ * each folder is, seen from the WordPress folder ("wp-content", "../app", "" for itself). A place that no backup holds
+ * is null.
  *
- * @param string      $dir   Folder (real path).
- * @param string|null $after Name.
- * @param int         $count How many.
- * @return string[]|null Null when it cannot be read or entered, or is no longer that folder.
+ * @return array{address: string, users: string, usermeta: string, folders: array<string, string|null>}
  */
-function wpshq_backup_names( $dir, $after, $count ) {
-	$handle = wpshq_backup_in(
-		$dir,
-		function () {
-			return @opendir( '.' );
-		}
+function wpshq_backup_layout() {
+	global $wpdb;
+	$roots   = wpshq_backup_roots();
+	$places  = wpshq_backup_places();
+	$folders = array( 'wordpress' => '' );
+	foreach ( array(
+		'content'    => $places['content'],
+		'uploads'    => $places['uploads'],
+		'plugins'    => wpshq_backup_real( WP_PLUGIN_DIR ),
+		'mu-plugins' => wpshq_backup_real( WPMU_PLUGIN_DIR ),
+		'themes'     => wpshq_backup_real( get_theme_root() ),
+	) as $id => $dir ) {
+		$folders[ $id ] = $dir && wpshq_backup_in_roots( $dir ) ? wpshq_backup_from( $roots['wordpress'], $dir ) : null;
+	}
+	return array(
+		'address'  => site_url(),
+		'users'    => $wpdb->users,
+		'usermeta' => $wpdb->usermeta,
+		'folders'  => $folders + array( 'config' => isset( $roots['config'] ) ? wpshq_backup_from( $roots['wordpress'], $roots['config'] ) : '' ),
 	);
-	if ( ! $handle ) {
-		return null;
-	}
-	$names = array();
-	$last  = null; // Names after this one can't be among the first $count.
-	while ( false !== ( $name = readdir( $handle ) ) ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition
-		if ( '.' === $name || '..' === $name || ( null !== $after && strcmp( $name, $after ) <= 0 ) || ( null !== $last && strcmp( $name, $last ) > 0 ) ) {
-			continue;
-		}
-		$names[] = $name;
-		if ( count( $names ) >= 2 * $count ) {
-			sort( $names, SORT_STRING );
-			$names = array_slice( $names, 0, $count );
-			$last  = end( $names );
-		}
-	}
-	closedir( $handle );
-	sort( $names, SORT_STRING );
-	// Asked after reading: a folder swapped for a link meanwhile must not name files from elsewhere.
-	return wpshq_backup_is_real( $dir ) ? array_slice( $names, 0, $count ) : null;
 }
 
 /**
- * Lists a root in a fixed order: each folder's names sorted by their bytes, a folder's content at its place.
+ * Lists a root, see wpshq_backup_list_in().
  *
  * @param string $root  Root id.
  * @param mixed  $after "next" of the page before.
@@ -154,134 +125,8 @@ function wpshq_backup_names( $dir, $after, $count ) {
  * @return array|WP_Error
  */
 function wpshq_backup_list( $root, $after, $limit ) {
-	$dir  = wpshq_backup_roots()[ $root ] ?? null;
-	$from = null === $after ? '' : wpshq_backup_path_in( $after );
-	if ( null === $dir || null === $from ) {
-		return new WP_Error( 'cm_backup_path', __( 'That folder is not part of this site\'s backup.', 'wp-sites-hq' ), array( 'status' => 400 ) );
-	}
-	$page = array(
-		'time'     => time(),
-		'files'    => array(),
-		'folders'  => array(),
-		'problems' => array(),
-		'last'     => null,
-		'seen'     => 0,
-		'limit'    => $limit,
-		'only'     => 'config' === $root ? 'wp-config.php' : null,
-	);
-	$done = wpshq_backup_walk( $page, $dir, '', '' === $from ? array() : explode( '/', $from ) );
-	return array(
-		'files'    => $page['files'],
-		'folders'  => $page['folders'],
-		'time'     => $page['time'],
-		'next'     => $done || null === $page['last'] ? null : wpshq_backup_path_out( $page['last'] ),
-		'problems' => $page['problems'],
-	);
-}
-
-/**
- * Walks one folder.
- *
- * @param array    $page  The page being filled.
- * @param string   $dir   Real path of the folder.
- * @param string   $rel   Its path below the root with a trailing slash; '' for the root.
- * @param string[] $after Parts of the path to go on after, seen from this folder.
- * @return bool False when the page is full.
- */
-function wpshq_backup_walk( &$page, $dir, $rel, $after ) {
-	$last = array_shift( $after );
-	if ( $after && ! wpshq_backup_visit( $page, $dir, $rel, $last, $after ) ) {
-		return false;
-	}
-	do {
-		$names = null === $page['only'] ? wpshq_backup_names( $dir, $last, $page['limit'] ) : array( $page['only'] );
-		if ( null === $names ) {
-			$page['problems'][] = array(
-				'path' => wpshq_backup_path_out( '' === $rel ? '.' : rtrim( $rel, '/' ) ),
-				'why'  => 'unreadable',
-			);
-			return true;
-		}
-		foreach ( $names as $name ) {
-			// Always at least one entry, or a slow server would never get on.
-			if ( $page['seen'] && ( $page['seen'] >= $page['limit'] || microtime( true ) > wpshq_backup_limits()['deadline'] ) ) {
-				return false;
-			}
-			if ( ! wpshq_backup_visit( $page, $dir, $rel, $name, array() ) ) {
-				return false;
-			}
-			$last = $name;
-		}
-		$more = null === $page['only'] && count( $names ) === $page['limit'];
-	} while ( $more );
-	return true;
-}
-
-/**
- * Lists one entry. A folder is walked first and listed after what is in it.
- *
- * @param array    $page  The page being filled.
- * @param string   $dir   Real path of the folder it is in.
- * @param string   $rel   That folder's path below the root.
- * @param string   $name  Its name.
- * @param string[] $after Where to go on inside it.
- * @return bool False when the page is full.
- */
-function wpshq_backup_visit( &$page, $dir, $rel, $name, $after ) {
-	$full = $dir . '/' . $name;
-	$stat = @lstat( $full );
-	$kind = wpshq_backup_kind( $stat );
-	$why  = '';
-	if ( 'dir' === $kind || 'file' === $kind ) {
-		$why = wpshq_backup_left_out( $full, 'dir' === $kind, wpshq_backup_places() );
-		if ( '' === $why && 'dir' === $kind ) {
-			// Another root inside this one is listed under its own name.
-			if ( ! in_array( $full, wpshq_backup_roots(), true ) ) {
-				if ( ! wpshq_backup_walk( $page, $full, $rel . $name . '/', $after ) ) {
-					return false;
-				}
-				$page['folders'][] = array(
-					'path' => wpshq_backup_path_out( $rel . $name ),
-					'mode' => $stat['mode'] & 07777,
-				);
-			}
-		} elseif ( '' === $why && ! is_readable( $full ) ) {
-			$why = 'unreadable';
-		}
-	} elseif ( 'link' === $kind ) {
-		// A link to another root (wp-content kept elsewhere) leaves nothing out.
-		$why = in_array( wpshq_backup_real( $full ), wpshq_backup_roots(), true ) ? '' : 'link';
-	} elseif ( '' !== $kind ) {
-		$why = 'not_a_file';
-	}
-	if ( '' !== $why ) {
-		$page['problems'][] = array(
-			'path' => wpshq_backup_path_out( $rel . wpshq_backup_hide( $name, $why ) ),
-			'why'  => $why,
-		);
-	} elseif ( 'file' === $kind ) {
-		$page['files'][] = array(
-			'path'  => wpshq_backup_path_out( $rel . $name ),
-			'size'  => $stat['size'],
-			'mtime' => $stat['mtime'],
-			'ctime' => $stat['ctime'],
-			'mode'  => $stat['mode'] & 07777,
-		);
-	}
-	$page['last'] = $rel . $name;
-	++$page['seen'];
-	return true;
-}
-
-/**
- * The name of the folder of kept versions protects it on nginx, so it is not told.
- *
- * @param string $name Its name or path.
- * @param string $why  Why it is left out.
- * @return string
- */
-function wpshq_backup_hide( $name, $why ) {
-	return 'kept_versions' === $why ? (string) preg_replace( '#wpshq-kept-[^/]*$#', 'wpshq-kept-*', $name ) : $name;
+	$page = wpshq_backup_list_in( wpshq_backup_roots(), wpshq_backup_places(), wpshq_backup_limits()['deadline'], $root, $after, $limit );
+	return $page ?? new WP_Error( 'cm_backup_path', __( 'That folder is not part of this site\'s backup.', 'wp-sites-hq' ), array( 'status' => 400 ) );
 }
 
 /**

@@ -41,32 +41,15 @@ function wpshq_restore_about_site() {
 	// phpcs:ignore Universal.Operators.StrictComparisons -- the order doesn't matter
 	$plain = ! $flags && wpshq_restore_config( $config ) == $login;
 	return array(
-		'url'      => home_url(),
-		'https'    => ! wpshq_restore_is_local( home_url() ),
-		'roots'    => $roots,
-		'places'   => wpshq_backup_places(),
-		'config'   => $config,
+		'url'    => home_url(),
+		'https'  => ! wpshq_restore_is_local( home_url() ),
+		'roots'  => $roots,
+		'places' => wpshq_backup_places(),
+		'config' => $config,
 		// Only when wp-config.php doesn't spell it out.
-		'db'       => $plain ? null : $login + array( 'flags' => $flags ),
-		'prefix'   => $wpdb->base_prefix,
-		'users'    => $wpdb->users,
-		'usermeta' => $wpdb->usermeta,
-		'others'   => $others,
-	);
-}
-
-/**
- * Whether an address is on this computer or a local network, where plain http is all there is. The app has the same list.
- *
- * @param string $url Address.
- * @return bool
- */
-function wpshq_restore_is_local( $url ) {
-	$host = trim( strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ), '[]' );
-	if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
-		return ! filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
-	}
-	return 'localhost' === $host || preg_match( '/\.(local|localhost|test|internal|lan|home\.arpa)$/D', $host );
+		'db'     => $plain ? null : $login + array( 'flags' => $flags ),
+		'others' => $others,
+	) + wpshq_backup_whose();
 }
 
 add_action( 'wp_abilities_api_init', 'wpshq_register_restore_abilities' );
@@ -110,9 +93,6 @@ function wpshq_execute_restore_begin( $input ) {
 	$no = function ( $code, $message ) {
 		return new WP_Error( $code, $message, array( 'status' => 400 ) );
 	};
-	if ( is_multisite() ) {
-		return $no( 'cm_restore_network', __( 'A network of sites can\'t be restored from WP Sites HQ yet.', 'wp-sites-hq' ) );
-	}
 	// The schema says the same; "$" there lets a line feed through.
 	if ( ! preg_match( '/^wpshq-restore-[0-9a-f]{32}\.php$/D', $input['name'] ) || ! preg_match( '/^[0-9a-f]{64}$/D', $input['secret_sha256'] ) || ! preg_match( '/^[0-9a-f]{32}$/D', $input['work'] ) ) {
 		return $no( 'cm_restore_input', __( 'That is not how the app asks for a restore.', 'wp-sites-hq' ) );
@@ -126,9 +106,10 @@ function wpshq_execute_restore_begin( $input ) {
 	$roots = wpshq_backup_roots();
 	$work  = wpshq_backup_real( WP_CONTENT_DIR ) . '/wpshq-restore-' . $input['work'];
 	wpshq_restore_prune();
-	// One restore at a time. The same one may get a new door: its file ended or closed itself.
+	// One restore at a time. The same one may get a new door: its file ended or closed itself. Not one a person put there:
+	// that is undone by other rules.
 	$other = array_diff( wpshq_restore_folders(), array( $work ) );
-	if ( $other || ( ! is_dir( $work ) && wpshq_restore_doors() ) ) {
+	if ( $other || ( ! is_dir( $work ) && wpshq_restore_doors() ) || ! empty( wpshq_restore_site( $work )['hand'] ) ) {
 		return $no( 'cm_restore_open', __( 'Another restore of this site isn\'t finished.', 'wp-sites-hq' ) );
 	}
 	$code = (string) file_get_contents( __DIR__ . '/restore.php' );
@@ -167,30 +148,6 @@ function wpshq_execute_restore_begin( $input ) {
 }
 
 /**
- * Makes the working folder, closed to visitors like the one with kept versions, and writes down what the site is.
- *
- * @param string $work  Folder.
- * @param array  $about From wpshq_restore_about_site().
- * @return bool
- */
-function wpshq_restore_make_work( $work, $about ) {
-	if ( ! is_dir( $work ) && ! @mkdir( $work, 0700 ) ) {
-		return false;
-	}
-	require_once dirname( __DIR__ ) . '/kept-versions.php';
-	// In a PHP file that ends at once: it can hold the database's password, and nginx reads no .htaccess.
-	$files = wpshq_kept_guards() + array( 'site.php' => "<?php exit; ?>\n" . wp_json_encode( $about ) );
-	foreach ( $files as $name => $text ) {
-		if ( strlen( $text ) !== @file_put_contents( $work . '/' . $name, $text, LOCK_EX ) ) {
-			return false;
-		}
-	}
-	chmod( $work . '/site.php', 0600 );
-	@unlink( $work . '/tries' );
-	return wpshq_backup_is_real( $work );
-}
-
-/**
  * The working folders on this site.
  *
  * @return string[]
@@ -224,11 +181,18 @@ function wpshq_restore_doors() {
 }
 
 /**
- * The daily event that cleans up after a restore nobody ended.
+ * The daily event that cleans up after a restore nobody ended. On a network it is the main site's, whichever was asked for.
  */
 function wpshq_restore_schedule() {
+	$other = is_multisite() && ! is_main_site();
+	if ( $other ) {
+		switch_to_blog( get_main_site_id() );
+	}
 	if ( ! wp_next_scheduled( 'wpshq_restore_prune' ) ) {
 		wp_schedule_event( time() + DAY_IN_SECONDS, 'daily', 'wpshq_restore_prune' );
+	}
+	if ( $other ) {
+		restore_current_blog();
 	}
 }
 
@@ -261,7 +225,9 @@ function wpshq_restore_prune( $now = false ) {
 	$stay = array_filter( $folders, fn( $work ) => ! wpshq_restore_may_end( $work ) );
 	$ends = 0;
 	foreach ( wpshq_restore_doors() as $file ) {
-		$until = preg_match( '/^const WPSHQ_RESTORE_EXPIRES = (\d+);/m', (string) file_get_contents( $file ), $found ) ? (int) $found[1] : 0;
+		$code  = (string) file_get_contents( $file );
+		$until = preg_match( '/^const WPSHQ_RESTORE_EXPIRES = (\d+);/m', $code, $found ) ? (int) $found[1] : 0;
+		$until = preg_match( '/^const WPSHQ_RESTORE_WORK    = \'.*([0-9a-f]{32})\';/m', $code, $found ) ? wpshq_restore_ends( $until, wpshq_backup_real( WP_CONTENT_DIR ) . '/wpshq-restore-' . $found[1] ) : $until;
 		if ( $now || ( $until <= time() && ! $stay ) ) {
 			unlink( $file );
 		} else {
@@ -274,7 +240,7 @@ function wpshq_restore_prune( $now = false ) {
 			$c     = wpshq_restore_context( $work, $site ? $site : wpshq_restore_about_site(), $wpdb->dbh );
 			$phase = wpshq_restore_journal( $c )['phase'];
 			// A door that closed itself after wrong secrets leaves the rest its day.
-			if ( ! in_array( $phase, array( 'F', 'R' ), true ) && ( $now || (int) @filemtime( $work . '/site.php' ) < time() - DAY_IN_SECONDS ) ) {
+			if ( ! in_array( $phase, array( 'F', 'R' ), true ) && ( $now || wpshq_restore_ends( (int) @filemtime( $work . '/site.php' ) + DAY_IN_SECONDS, $work ) < time() ) ) {
 				try {
 					wpshq_restore_end( $c, 'S' === $phase || 'K' === $phase ? 'K' : 'X' );
 				} catch ( Exception $e ) {

@@ -5,7 +5,8 @@
 
 OA="$SITE/wp-json/classic-monks/v1/oauth"
 JAR=$(mktemp)
-trap 'rm -f "$JAR"; revoke "$MCP_UUID"; revoke "$PLAIN_UUID"' EXIT
+HOME_MU="$SITE_ROOT/wp-content/mu-plugins/cm-test-home.php"
+trap 'rm -f "$JAR" "$HOME_MU"; revoke "$MCP_UUID"; revoke "$PLAIN_UUID"' EXIT
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 urlenc() { jq -rn --arg v "$1" '$v|@uri'; }
@@ -53,6 +54,34 @@ check 'consent page names the client'        "$PAGE" '~cm oauth test'
 check 'consent page shows redirect host'     "$PAGE" '~<code>127.0.0.1</code>'
 check 'consent warns about loopback'         "$PAGE" '~program on your own computer'
 NONCE=$(grep -o 'name="_wpnonce" value="[^"]*"' <<<"$PAGE" | cut -d'"' -f4)
+
+# --- A plugin that sends everybody home after the login. Core writes what it says into the login form too.
+mkdir -p "${HOME_MU%/*}"
+echo '<?php add_filter( "login_redirect", function () { return home_url( "/" ); }, 99 );' >"$HOME_MU"
+SIGNED=$(mktemp)
+signin() { # address the login is asked for -> where it goes, as a browser does it: open the form, send what is in it
+    local form to
+    rm -f "$SIGNED"
+    form=$(curl -sk -c "$SIGNED" "$SITE/wp-login.php?redirect_to=$(urlenc "$1")")
+    to=$(grep -o 'name="redirect_to" value="[^"]*"' <<<"$form" | cut -d'"' -f4 | php -r 'echo html_entity_decode(stream_get_contents(STDIN), ENT_QUOTES);')
+    curl -sk -b "$SIGNED" -c "$SIGNED" -o /dev/null -w '%{redirect_url}' --data-urlencode "log=${CM_ADMIN_USER:-admin}" \
+        --data-urlencode "pwd=${CM_ADMIN_PASS:-admin}" --data-urlencode "redirect_to=$to" -d testcookie=1 "$SITE/wp-login.php"
+}
+check 'that plugin sends people home'        "$(signin "$SITE/wp-admin/edit.php")" "$SITE/"
+check 'but the consent page comes after the login' "$(signin "$LOC")" "$LOC"
+check 'and it is the same page'              "$(curl -sk -b "$SIGNED" "$LOC")" '~cm oauth test'
+OURS='admin.php?page=cm-mcp-authorize'
+HOST=${SITE#*://}
+for other in "https://evil.example/wp-admin/$OURS" "//evil.example/wp-admin/$OURS" "http://$HOST.evil.example/wp-admin/$OURS" \
+    "http://$HOST@evil.example/wp-admin/$OURS" "http://evil.example\\@$HOST/wp-admin/$OURS" "http://a:b@$HOST/wp-admin/$OURS" \
+    "http://${HOST%:*}:1/wp-admin/$OURS" "javascript://$HOST/wp-admin/$OURS" "/wp-admin/$OURS" \
+    "$SITE/wp-admin/admin.php?page=other&next=$OURS" "$SITE/wp-admin/admin.php?page=other&next=$(urlenc "$SITE/wp-admin/$OURS")" \
+    "$SITE/wp-admin/${OURS}-2" "$SITE/wp-admin/admin.php?page[]=cm-mcp-authorize" "$SITE/wp-admin/$OURS&page=other" \
+    "$SITE/wp-admin/x/../$OURS" "$SITE/wp-admin/admin.php/x?page=cm-mcp-authorize" "$SITE/wp-admin/edit.php?page=cm-mcp-authorize" \
+    "$SITE/$OURS" "$SITE/#/wp-admin/$OURS"; do
+    check "not for $other" "$(signin "$other")" "$SITE/"
+done
+rm -f "$HOME_MU" "$SIGNED"
 
 bad() { curl -sk -b "$JAR" "$SITE/wp-admin/admin.php?page=cm-mcp-authorize&$1"; }
 check 'unregistered redirect is not followed' "$(bad "response_type=code&client_id=$CID_ENC&redirect_uri=$(urlenc https://evil.example/cb)&code_challenge=$CHALLENGE&code_challenge_method=S256")" '~did not register'

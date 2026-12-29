@@ -4,6 +4,9 @@
   restore-client.py backup DIR          a backup of the site in DIR
   restore-client.py ask JSON            one request to the restore file of the last "begin", prints the answer
   restore-client.py begin [WORK]        opens the site's restore file; its address and secret go to $RS_STATE
+  restore-client.py hand DIR SITE_ROOT [WORK]   makes the file for a site that is down from the backup in DIR and puts it there
+                                        by hand; from then on everything goes through that file alone
+  restore-client.py use WHICH DIR [TYPED [replace]]   the database it restores into: site, backup or typed (JSON)
   restore-client.py send DIR [WHAT]     look, compare, send and load; WHAT: everything, files or database
   restore-client.py plan [LINE...]      a plan of only these lines, "EVIL" for each file; then the switch: its error or "switched"
   restore-client.py switch|undo|keep|discard   until it is done
@@ -12,7 +15,7 @@
   restore-client.py kills DIR SITE_ROOT [EVERY [FIRST]]   cuts PHP off at every change of the switch and of the undo
   restore-client.py ends SITE_ROOT      cuts "keep" off at each of its changes; what "undo" says then, and what "keep" leaves
 
-Environment: BK_URL, BK_TOKEN and RS_STATE (a file); for "kills" also DB_BASE, DB_CLIENT and DB_SOCK.
+Environment: BK_URL, BK_TOKEN and RS_STATE (a file); for "hand" RS_HAND, JSON that goes over what the file says of the site; for "kills" also DB_BASE, DB_CLIENT and DB_SOCK.
 """
 import base64, gzip, hashlib, importlib.util, json, os, random, re, secrets, signal, socket, stat, subprocess, sys, time, urllib.error, urllib.request
 
@@ -36,6 +39,8 @@ def door():
 
 def ask(do, **args):
     d = door()
+    if "typed" in d and do not in ("login", "use"):
+        args["typed"] = d["typed"]  # Written down nowhere, so with every request.
     body = json.dumps({"do": do, **args}).encode()
     req = urllib.request.Request(d["url"], body, {"X-WPSHQ-Restore": d["secret"], "Content-Type": "application/json", **d.get("headers", {})})
     try:
@@ -62,6 +67,70 @@ def begin(work=None, hours=1):
     with open(STATE, "w") as h:
         json.dump({"url": got["url"], "secret": secret, "work": work}, h)
     return got
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def note(**more):
+    d = {**door(), **more}
+    with open(STATE, "w") as h:
+        json.dump(d, h)
+
+
+def hand(d, root, work=None, hours=1):
+    """The file as the app makes it: the plugin's own copy with four values filled in and without its guard."""
+    with open(d + "/backup.json") as h:
+        start = json.load(h)["start"]
+    layout = start["layout"]
+    known = {"url": layout["address"], "https": layout["address"].startswith("https"), "prefix": start["prefix"], "users": layout["users"], "usermeta": layout["usermeta"], "multisite": start["multisite"], "layout": layout}
+    known.update(json.loads(os.environ.get("RS_HAND", "{}")))
+    secret, work, name = secrets.token_hex(32), work or secrets.token_hex(16), f"wpshq-restore-{secrets.token_hex(16)}.php"
+    with open(HERE + "/../../connector/backup/restore.php") as h:
+        code = h.read()
+    guard = "if ( ! defined( 'ABSPATH' ) ) {\n\theader( 'Cache-Control: no-store' );\n\theader_remove( 'X-Powered-By' );\n\thttp_response_code( 404 );\n\texit;\n}\n"
+    assert code.count(guard) == 1, "guard"
+    code = code.replace(guard, "")
+    for const, empty, value in (("SECRET ", "''", f"'{hashlib.sha256(secret.encode()).hexdigest()}'"), ("EXPIRES", "0", str(int(time.time() + hours * 3600))), ("WORK   ", "''", f"'{work}'"), ("HAND", "''", f"'{base64.b64encode(json.dumps(known).encode()).decode()}'")):
+        assert code.count(f"const WPSHQ_RESTORE_{const} = {empty};") == 1, const
+        code = code.replace(f"const WPSHQ_RESTORE_{const} = {empty};", f"const WPSHQ_RESTORE_{const} = {value};")
+    with open(f"{root}/{name}", "w") as h:
+        h.write(code)
+    with open(STATE, "w") as h:
+        json.dump({"url": bk.URL.split("/wp-json/")[0] + "/" + name, "secret": secret, "work": work, "hand": True}, h)
+    return {"name": name, "work": work}
+
+
+def use(which, d, typed=None, replace=False):
+    """Tells which database, with the backup's wp-config.php and maybe a login somebody typed in."""
+    with open(d + "/backup.json") as h:
+        lists = json.load(h)["lists"]
+    root = next((r for r in ("wordpress", "config") if any(f["path"] == "wp-config.php" for f in lists.get(r, {"files": []})["files"])), None)
+    more = {}
+    if root:
+        with open(f"{d}/files/{root}/wp-config.php", "rb") as h:
+            more["config"] = pack(h.read())
+    if typed:
+        more["typed"] = typed
+    said = ask("login", **more)
+    if "error" not in said:
+        chosen = ask("use", which=which, **more, **({"replace": True} if replace else {}))
+        note(config=chosen.get("config"), **({"typed": typed} if which == "typed" else {}))
+        said = {**said, "use": chosen}
+    return said
+
+
+def seen(tool, args):
+    """What the tools of the connector answer, from the file alone."""
+    if tool == "restore-begin" or not os.path.exists(STATE) or "hand" not in door():
+        return CALL(tool, args)
+    if tool == "backup-list-files":
+        return sure(ask("files", **args))
+    assert tool == "backup-start", tool
+    return sure(ask("tables"))
+
+
+CALL, bk.call = bk.call, seen
 
 
 def pack(data):
@@ -126,7 +195,9 @@ def make_plan(d, b):
                 plan.append({"k": "swap" if p in whole else "dir", "r": root, "p": p, "o": mode})
         for p, f in want.items():
             if p == "wp-config.php":
-                continue
+                if door().get("config", "keep") == "keep":
+                    continue
+                there.pop(p, None)  # The file decided that it comes in.
             line = {"k": "file", "r": root, "p": p, "s": f["size"], "m": f["mtime"], "o": f["mode"]}
             if p in there and (there[p]["size"], there[p]["mode"]) == (f["size"], f["mode"]) and not inside(p, whole):
                 compare.append(line)
@@ -217,6 +288,8 @@ def finish(do):
     while True:
         a = sure(ask(do))
         if a["done"]:
+            if do == "discard" and "config" in door():
+                note(config=None)  # The site has its own wp-config.php again, and a snapshot compares its time too.
             return a
 
 
@@ -233,7 +306,7 @@ hashes = {}
 
 def snapshot(root):
     """Every file, folder and link with its bytes, mode and time, and every table with its structure and rows."""
-    files = {}
+    files, changed = {}, os.path.exists(STATE) and door().get("config") == "changed"
     for at, names, here in os.walk(root.encode()):
         names[:] = [n for n in names if not n.startswith(b"wpshq-restore-")]
         for n in names + here:
@@ -250,12 +323,13 @@ def snapshot(root):
                 if key not in hashes:
                     with open(p, "rb") as h:
                         hashes[key] = hashlib.file_digest(h, "sha256").hexdigest()
-                files[rel] = (hashes[key], s.st_mode & 0o7777, s.st_mtime_ns)
+                # One that is written at the switch is as old as the switch.
+                files[rel] = (hashes[key], s.st_mode & 0o7777, 0 if rel == "wp-config.php" and changed else s.st_mtime_ns)
     names = [n for n in mysql("SHOW TABLES").decode().split("\n") if n and not n.startswith("wpshq")]
     quoted = ["`" + n.replace("`", "``") + "`" for n in names]
     shape = mysql("".join(f"SHOW CREATE TABLE {q};" for q in quoted)).decode()
     shape = "\n" + shape.replace("\tCREATE TABLE ", "\nCREATE TABLE ")
-    sums = mysql("CHECKSUM TABLE " + ",".join(quoted) + " EXTENDED").decode().split("\n")
+    sums = mysql("CHECKSUM TABLE " + ",".join(quoted) + " EXTENDED").decode().split("\n") if names else []
     return files, dict(zip(names, sums)), shape.split("\nCREATE TABLE ")
 
 
@@ -263,7 +337,7 @@ def differs(a, b):
     if os.environ.get("RS_DEBUG"):
         print(*(x for x in set("\n".join(a[2]).split("\n")) ^ set("\n".join(b[2]).split("\n"))), sep="\n", file=open(os.environ["RS_DEBUG"], "a"))
     out = [k for i in (0, 1) for k in set(a[i]) | set(b[i]) if a[i].get(k) != b[i].get(k)]
-    return sorted(out) + (["structure: " + ", ".join(sorted({x[:60].split("`")[1] for x in set(a[2]) ^ set(b[2])}))] if a[2] != b[2] else [])
+    return sorted(out) + (["structure: " + ", ".join(sorted({x[:60].split("`")[1] for x in set(a[2]) ^ set(b[2]) if "`" in x[:60]}))] if a[2] != b[2] else [])
 
 
 class Server:
@@ -289,7 +363,7 @@ class Server:
 
 
 # Every function through which the switch changes anything.
-CHANGES = ["phase", "mark", "rename", "change", "maintenance", "make_folder", "second_name", "names_of", "delete"]
+CHANGES = ["config_in_place", "config_back", "touch", "write", "phase", "mark", "rename", "change", "maintenance", "make_folder", "second_name", "names_of", "delete"]
 
 
 def arm(root, ctl):
@@ -302,9 +376,10 @@ def arm(root, ctl):
     for name in CHANGES:
         at = code.index("{\n", code.index(f"function wpshq_restore_{name}(")) + 2
         code = code[:at] + "\tcm_point();\n" + code[at:]
+    port = int(s["url"].split(":")[2].split("/")[0]) + 60
+    code = re.sub(r"(const WPSHQ_RESTORE_HAND = ')([^']+)", lambda m: m[1] + base64.b64encode(base64.b64decode(m[2]).replace(f":{port - 60}".encode(), f":{port}".encode())).decode(), code)  # It answers at one address.
     with open(file, "w") as h:
         h.write(code.replace("// Asked for by its own address", cut + "// Asked for by its own address"))
-    port = int(s["url"].split(":")[2].split("/")[0]) + 60
     with open(STATE, "w") as h:
         json.dump({**s, "url": s["url"].replace(f":{port - 60}/", f":{port}/")}, h)
     return s, port
@@ -349,6 +424,8 @@ def ends(root):
 
 def kills(d, root, every=1, first=1):
     out, ctl = {}, d + "/kill"
+    with open(os.path.join(root, os.path.basename(door()["url"]))) as h:
+        unarmed = h.read()
     s, port = arm(root, ctl)
     server = Server(root, port)
 
@@ -380,7 +457,7 @@ def kills(d, root, every=1, first=1):
         return out
 
     old, seen = ruled(), set()
-    assert len(old) == 3, old
+    assert len(old) == (3 if os.path.exists(root + "/.user.ini") else 0), old
 
     def named(do, at):
         seen.update(ruled())
@@ -415,7 +492,8 @@ def kills(d, root, every=1, first=1):
     before = None
     try:
         assert len(loaded) == 4, loaded
-        mysql("DELETE FROM wp_usermeta WHERE meta_key = 'session_tokens'")  # An undo signs everybody out.
+        if b"wp_usermeta" in mysql("SHOW TABLES"):
+            mysql("DELETE FROM wp_usermeta WHERE meta_key = 'session_tokens'")  # An undo signs everybody out.
         before = snapshot(root)
         as_loaded()
         step("switch")
@@ -463,6 +541,9 @@ def kills(d, root, every=1, first=1):
         server.run.send_signal(signal.SIGKILL)
         with open(STATE, "w") as h:
             json.dump(s, h)
+        if "hand" in s:
+            with open(os.path.join(root, os.path.basename(s["url"])), "w") as h:
+                h.write(unarmed)
     out.update(runs=runs, checks=checks[0], wrong=out.get("wrong", []))
     return out
 
@@ -474,6 +555,10 @@ def main():
             out = backup(args[0])
         elif what == "begin":
             out = begin(*args[:1])
+        elif what == "hand":
+            out = hand(*args)
+        elif what == "use":
+            out = use(args[0], args[1], json.loads(args[2]) if args[2:] and args[2] else None, args[3:] == ["replace"])
         elif what == "ask":
             q = json.loads(args[0])
             out = ask(q.pop("do", None), **q)

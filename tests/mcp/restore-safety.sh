@@ -156,5 +156,17 @@ WRONG=$(openssl rand -hex 16); MISSING=$(page "/wp-content/wpshq-missing-$WRONG/
 check 'a wrong name looks like any missing page' "$([[ $(page "/wp-content/wpshq-restore-$WRONG/") == "$MISSING" && $(page "/wp-content/wpshq-restore-$WRONG/000001.part" | cut -d' ' -f1) == 404 && $MISSING == 404* ]] && echo same || echo other)" same
 rs keep >/dev/null
 check 'and nothing is left of all of them' "$(find "$SITE_ROOT" -name 'wpshq-restore-*' ! -name wpshq-restore-done.php; sql 'SHOW TABLES' | grep wpshq)" ''
+# --- Users kept in another database: nobody can say here who is who, so no app goes on, but the rest is restored
+elsewhere() { (cd "$SITE_ROOT" && $WP_CMD config "$@" --quiet) >/dev/null 2>&1; }
+mariadb_sql -e 'DROP DATABASE IF EXISTS cm_people; CREATE DATABASE cm_people CHARACTER SET utf8mb4; CREATE TABLE cm_people.wp_users LIKE wp.wp_users; INSERT INTO cm_people.wp_users SELECT * FROM wp.wp_users; CREATE TABLE cm_people.wp_usermeta LIKE wp.wp_usermeta; INSERT INTO cm_people.wp_usermeta SELECT * FROM wp.wp_usermeta; RENAME TABLE wp.wp_users TO wp.x_users, wp.wp_usermeta TO wp.x_usermeta'
+elsewhere set CUSTOM_USER_TABLE cm_people.wp_users; elsewhere set CUSTOM_USER_META_TABLE cm_people.wp_usermeta
+rs backup "$WORK/p" >/dev/null; wpe 'update_option("cm_rs", "later");' >/dev/null
+rs begin >/dev/null; rs send "$WORK/p" database >/dev/null
+check 'users in another database: the rest is switched' "$(rs switch) $(sql "SELECT option_value FROM wp_options WHERE option_name = 'cm_rs'")" '{"done": true} before'
+curl -s "$SITE/" >/dev/null; check 'users in another database: no app goes on, everybody else does' "$(bcallt backup-start | grep -c '"roots"') $(signs_in "admin:$KEPT_PASS")" '0 200'
+check 'users in another database: undone' "$(rs undo) $(sql "SELECT option_value FROM wp_options WHERE option_name = 'cm_rs'")" '{"done": true} later'; rs discard >/dev/null
+elsewhere delete CUSTOM_USER_TABLE; elsewhere delete CUSTOM_USER_META_TABLE
+mariadb_sql -e 'RENAME TABLE wp.x_users TO wp.wp_users, wp.x_usermeta TO wp.wp_usermeta; DROP DATABASE cm_people'
+
 rs_clean; revoke_grant "$(jq -r .family <<<"$AI")"; for u in "$KEPT_ID" "$NEW_ID"; do revoke "$u"; done
 backup_done

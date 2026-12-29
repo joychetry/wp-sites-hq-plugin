@@ -37,8 +37,26 @@ connector library in `connector/` has its own version, named in each entry.
   triggers, only the files can be restored. The app names them first.
 - After a restore, apps you disconnected since the backup stay disconnected, and
   the ones you use stay connected without gaining rights.
+- A site that shows an error, is empty or lost this plugin can be restored too:
+  the WP Sites HQ app makes one file, and you put it into the WordPress folder. It
+  works with nothing else there, also into another database, whose password is
+  written only into the site's own `wp-config.php`. Tables of another WordPress in
+  the same database are left alone.
+- After such a restore of the database nobody and no app is signed in: nobody can
+  say which sign-ins of a site that was down were still good. Connect your apps
+  again.
+- A network of sites is restored as a whole, from its main site, and so are its
+  administrators, connected apps and sites that were added or deleted since the
+  backup.
+- Fixed: a backup from before a site had connected apps could not be restored.
+- Fixed: on a site that keeps its users in another database, a restore of the
+  database stopped half way.
 - Sites that keep their data in SQLite instead of MySQL or MariaDB can't be
   backed up this way, and are told so.
+- Fixed: connecting WP Sites HQ or an AI app works on a site where another plugin
+  sends everybody to one page after the login. The login now goes on to the page
+  that asks whether to connect. Logins for anything else go where that plugin
+  says.
 - Connector 1.1.0: safer updates. When WP Sites HQ updates a plugin or theme in
   safe mode, it now also loads the pages you choose, such as your shop or
   contact page, and the part of WordPress other apps talk to. If the update

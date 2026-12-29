@@ -97,6 +97,9 @@ elsewhere() { # PHP -> [roots], [left_out outside the roots], what the uploads r
 upload_path() { (cd "$SITE_ROOT" && $WP_CMD option update upload_path "$1" --quiet); }
 touch "$SECRET/error_log" # the list of what is left out looks for these, but not out there
 NO=$'\n''not_allowed 0 0 '
+folders() { bcallt backup-start | jq -c .layout.folders; }
+check 'where each folder is, seen from the WordPress folder' "$(folders)" '{"wordpress":"","content":"wp-content","uploads":"wp-content/uploads","plugins":"wp-content/plugins","mu-plugins":"wp-content/mu-plugins","themes":"wp-content/themes","config":""}'
+check 'and the address and tables of the users' "$(bcallt backup-start | jq -c '.layout | [.address, .users, .usermeta]')" "[\"$SITE\",\"wp_users\",\"wp_usermeta\"]"
 check 'uploads where they belong' "$(elsewhere '')" "[[\"wordpress\"],[]]$NO"
 upload_path "$SECRET"; check 'uploads placed by the database' "$(elsewhere '')" "[[\"wordpress\"],[\"OUT elsewhere\"]]$NO"
 upload_path /; check 'the whole server as uploads' "$(elsewhere '')" "[[\"wordpress\"],[\"/ elsewhere\"]]$NO"
@@ -109,6 +112,7 @@ check 'themes elsewhere' "$(elsewhere "add_action( 'init', fn() => \$GLOBALS['wp
 rm "$ELSE" "$SECRET/error_log"
 mv "$CONTENT/uploads" "$SECRET/up"; touch "$SECRET/up/error_log"; ln -s "$SECRET/up" "$CONTENT/uploads"
 check 'uploads that are a link' "$(bcallt backup-start | jq -c '[.left_out[] | select(.path | test("uploads")) | .why]') $(bk list wordpress | jq -c '[.problems[] | select(.path | test("uploads")) | .path + " " + .why], [.files[].path | select(test("uploads"))]' | tr '\n' ' ')" '["elsewhere"] ["wp-content/uploads link"] [] '
+check 'which the layout does not place' "$(folders | jq -c .uploads)" null
 rm "$CONTENT/uploads" "$SECRET/up/error_log"; mv "$SECRET/up" "$CONTENT/uploads"
 
 # --- Reading
@@ -178,6 +182,7 @@ define( 'ABSPATH', '$1/' ); define( 'MB_IN_BYTES', 1048576 ); define( 'KB_IN_BYT
 $2
 define( 'WPMU_PLUGIN_DIR', WP_CONTENT_DIR . '/mu-plugins' );
 function wp_upload_dir() { return array( 'basedir' => WP_CONTENT_DIR . '/uploads' ); }
+function site_url() { return 'https://x.test/wp'; }
 function get_theme_root() { return WP_CONTENT_DIR . '/themes'; }
 function get_option( \$n ) { return 'home' === \$n ? 'https://x.test' : 'https://x.test/wp'; }
 function path_join( \$a, \$b ) { return str_starts_with( \$b, '/' ) ? \$b : rtrim( \$a, '/' ) . '/' . \$b; }
@@ -215,8 +220,9 @@ layout() { # PHP that defines constants; prints roots, the config list, the cont
     cat >"$WORK/layout.php" <<PHP
 <?php
 $(stubs "$WORK/site/wp" "$1")
+\$wpdb = (object) array( 'users' => 'wp_users', 'usermeta' => 'wp_usermeta' );
 \$read = function ( \$p ) { \$b = ''; \$s = null; return wpshq_backup_read_bytes( 'config', \$p, 0, 100, \$b, \$s ) . \$b; };
-echo json_encode( array( str_replace( '$WORK/', '', wpshq_backup_roots() ), wpshq_backup_list( 'config', null, 2000 ), array_column( wpshq_backup_list( 'content', null, 2000 )['files'], 'path' ), wpshq_backup_list( 'wordpress', null, 2000 )['problems'], array_map( \$read, array( 'wp-config.php', 'other/x', '../data/content/index.php', 'wp/wp-load.php' ) ), str_replace( '$WORK/', '', array_column( wpshq_backup_elsewhere( array( '$WORK/blog2', 'wp-content/uploads/3' ) ), 'path' ) ) ), JSON_UNESCAPED_SLASHES );
+echo json_encode( array( str_replace( '$WORK/', '', wpshq_backup_roots() ), wpshq_backup_list( 'config', null, 2000 ), array_column( wpshq_backup_list( 'content', null, 2000 )['files'], 'path' ), wpshq_backup_list( 'wordpress', null, 2000 )['problems'], array_map( \$read, array( 'wp-config.php', 'other/x', '../data/content/index.php', 'wp/wp-load.php' ) ), str_replace( '$WORK/', '', array_column( wpshq_backup_elsewhere( array( '$WORK/blog2', 'wp-content/uploads/3' ) ), 'path' ) ), wpshq_backup_layout()['folders'] ), JSON_UNESCAPED_SLASHES );
 PHP
     php "$WORK/layout.php" 2>&1
 }
@@ -224,6 +230,7 @@ mkdir -p "$WORK/site/wp/wp-admin" "$WORK/site/wp/wp-includes" "$WORK/site/other"
 touch "$WORK/site/wp/wp-load.php" "$WORK/site/other/x" "$WORK/data/content/index.php"; echo '<?php // UP' >"$WORK/site/wp-config.php"; touch "$WORK/site/index.php" "$WORK/site/.htaccess"; mkdir "$WORK/blog2" "$WORK/data/content/uploads/3"; ln -s "$WORK/data/content" "$WORK/site/wp/wp-content"
 R=$(layout "define( 'WP_CONTENT_DIR', ABSPATH . 'wp-content' ); define( 'WP_PLUGIN_DIR', WP_CONTENT_DIR . '/plugins' );")
 check 'wp-content behind a link, wp-config.php one folder up' "$(jq -c '[.[0], [.[1].files[].path], .[1].next, .[2], .[3]]' <<<"$R")" '[{"wordpress":"site/wp","content":"data/content","config":"site"},["wp-config.php"],null,["index.php"],[]]'
+check 'the layout says so' "$(jq -c '.[6]' <<<"$R")" '{"wordpress":"","content":"../../data/content","uploads":"../../data/content/uploads","plugins":"../../data/content/plugins","mu-plugins":null,"themes":null,"config":".."}'
 check 'only wp-config.php can be read up there' "$(jq -c '.[4]' <<<"$R")" '["<?php // UP\n","not_allowed","not_allowed","not_allowed"]'
 check "the front files one folder up and a network site's uploads elsewhere are named" "$(jq -c '.[5]' <<<"$R")" '["blog2","site/index.php","site/.htaccess"]'
 R=$(layout "define( 'WP_CONTENT_DIR', '$WORK/data/content' ); define( 'WP_PLUGIN_DIR', '$WORK/site/other' );")

@@ -68,7 +68,8 @@ function wpshq_backup_refusal( $tool ) {
 	if ( ! is_main_site() ) {
 		$main = preg_replace( '#^https?://#', '', untrailingslashit( get_home_url( get_main_site_id() ) ) );
 		/* translators: %s: address of the network's main site. */
-		return new WP_Error( 'cm_network_site', sprintf( __( 'This is one site in a network. Back it up from %s.', 'wp-sites-hq' ), $main ), array( 'status' => 400 ) );
+		$text = 'restore-begin' === $tool ? __( 'This is one site in a network. Restore it from %s.', 'wp-sites-hq' ) : __( 'This is one site in a network. Back it up from %s.', 'wp-sites-hq' );
+		return new WP_Error( 'cm_network_site', sprintf( $text, $main ), array( 'status' => 400 ) );
 	}
 	if ( ! class_exists( 'mysqli' ) || ! $wpdb->dbh instanceof mysqli ) {
 		return new WP_Error( 'cm_backup_database', __( 'This site doesn\'t keep its data in MySQL or MariaDB the usual way, so it can\'t be backed up from here.', 'wp-sites-hq' ), array( 'status' => 400 ) );
@@ -221,6 +222,18 @@ function wpshq_register_backup_abilities() {
 			'database'  => array( 'type' => 'object' ),
 			'prefix'    => $text,
 			'multisite' => $yes_no,
+			'layout'    => array(
+				'type'       => 'object',
+				'properties' => array(
+					'address'  => $text,
+					'users'    => $text,
+					'usermeta' => $text,
+					'folders'  => array(
+						'type'                 => 'object',
+						'additionalProperties' => $or_null,
+					),
+				),
+			),
 			'roots'     => $list_of(
 				array(
 					'id'       => $text,
@@ -409,26 +422,14 @@ function wpshq_execute_backup_start( $input = array() ) {
 	} catch ( RuntimeException $e ) {
 		return wpshq_backup_database_error();
 	}
-	$site = array(
-		'prefix'   => $wpdb->base_prefix,
-		'users'    => $wpdb->users,
-		'usermeta' => $wpdb->usermeta,
-	);
+	$site = wpshq_backup_whose();
 	try {
 		$ties = isset( $input['since'] ) ? wpshq_restore_ties( $wpdb->dbh, array_column( $database['tables'], 'name' ) ) : null;
 	} catch ( RuntimeException $e ) {
 		return wpshq_backup_database_error();
 	}
-	try {
-		// Who may manage the site now: a restore of this backup says who gets that back.
-		$people = array(
-			'last'   => (int) wpshq_backup_query( $wpdb->dbh, 'SELECT MAX(ID) FROM ' . wpshq_backup_name( $wpdb->users ) )->fetch_row()[0],
-			'admins' => wpshq_restore_administrators( $wpdb->dbh, $site ),
-		);
-	} catch ( RuntimeException $e ) {
-		$people = null; // They are kept in another database, and not in the backup either.
-	}
-	$roots = array();
+	$people = wpshq_restore_people( $wpdb->dbh, $site ); // Null: they are kept in another database, and not in the backup either.
+	$roots  = array();
 	foreach ( wpshq_backup_roots() as $id => $dir ) {
 		$roots[] = array(
 			'id'       => $id,
@@ -442,6 +443,7 @@ function wpshq_execute_backup_start( $input = array() ) {
 		'database'  => $database['server'],
 		'prefix'    => $wpdb->base_prefix,
 		'multisite' => is_multisite(),
+		'layout'    => wpshq_backup_layout(),
 		'roots'     => $roots,
 		'tables'    => $database['tables'],
 		'limits'    => array(

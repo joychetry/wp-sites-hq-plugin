@@ -171,4 +171,34 @@ final class OAuthDiscoveryTest extends TestCase {
 			$this->assertSame( 'https://ex.com' . $rest_base . 'classic-monks/v1/oauth/token', $res->get_data()['token_endpoint'] );
 		}
 	}
+
+	/** A plugin sends everybody home after the login: only the consent page of this site is given back. */
+	public function test_only_our_consent_page_comes_back_after_a_login(): void {
+		$at   = 'https://ex.com:8443/wp/wp-admin/admin.php';
+		$ours = $at . '?page=cm-mcp-authorize&client_id=a%26page%3Dx&state=s';
+		Monkey\Functions\when( 'admin_url' )->justReturn( $at );
+		$goes = static fn( $asked ) => \WPSHQ_MCP_OAuth::back_to_consent( 'https://ex.com/', $asked );
+		$this->assertSame( $ours, $goes( $ours ) );
+		$others = array(
+			'',
+			array( $ours ),
+			$at,
+			$at . '?page=other&next=' . $ours,
+			$at . '?page=cm-mcp-authorize&page=other',
+			$at . '?page[]=cm-mcp-authorize',
+			$at . '/x?page=cm-mcp-authorize',
+			str_replace( ':8443', '', $ours ),
+			str_replace( 'ex.com', 'ex.com.evil.example', $ours ),
+			str_replace( 'ex.com:8443', 'ex.com:8443@evil.example', $ours ),
+			str_replace( 'https://', 'https://a:b@', $ours ),
+			str_replace( 'https://', 'https://evil.example\\@', $ours ),
+			str_replace( 'https:', 'javascript:', $ours ),
+			str_replace( 'https:', '', $ours ),
+			str_replace( 'admin.php', 'edit.php', $ours ),
+			$ours . "\r\nX: y",
+		);
+		foreach ( $others as $other ) {
+			$this->assertSame( 'https://ex.com/', $goes( $other ), print_r( $other, true ) );
+		}
+	}
 }

@@ -52,6 +52,7 @@ class WPSHQ_MCP_OAuth {
 		add_filter( 'rest_post_dispatch', array( __CLASS__, 'challenge' ), 10, 3 );
 		add_action( 'admin_menu', array( __CLASS__, 'register_page' ) );
 		add_action( 'admin_post_cm_mcp_oauth_decide', array( __CLASS__, 'handle_decision' ) );
+		add_filter( 'login_redirect', array( __CLASS__, 'back_to_consent' ), PHP_INT_MAX, 2 );
 		add_action( 'deleted_user', array( __CLASS__, 'revoke_user' ) );
 		// A new password signs the user out of connected apps too.
 		add_action( 'after_password_reset', array( __CLASS__, 'revoke_user' ) );
@@ -602,6 +603,33 @@ class WPSHQ_MCP_OAuth {
 	public static function register_page() {
 		$hook = add_submenu_page( '', __( 'Connect an AI app', 'wp-sites-hq' ), '', 'read', self::PAGE, '__return_null' );
 		add_action( 'load-' . $hook, array( __CLASS__, 'render_consent' ) );
+	}
+
+	/**
+	 * Plugins that send everybody to one page after the login would lose the consent page, and the app would wait for
+	 * nothing. Only the address the login was asked for is given back, and only when it is that page of this site.
+	 * Also before the login: core writes what this filter says into the form.
+	 *
+	 * @param string $to        Where the login goes.
+	 * @param string $requested Where it was asked to go.
+	 */
+	public static function back_to_consent( $to, $requested = '' ) {
+		return self::is_consent_url( $requested ) ? $requested : $to;
+	}
+
+	private static function is_consent_url( $url ) {
+		$asked = is_string( $url ) && ! preg_match( '/[\\\\\x00-\x20\x7f]/', $url ) ? wp_parse_url( $url ) : false;
+		$ours  = wp_parse_url( admin_url( 'admin.php' ) );
+		if ( ! $asked || isset( $asked['user'] ) || isset( $asked['pass'] ) || ! in_array( $asked['scheme'] ?? '', array( 'http', 'https' ), true ) ) {
+			return false;
+		}
+		foreach ( array( 'host', 'port', 'path' ) as $part ) {
+			if ( ( $asked[ $part ] ?? null ) !== ( $ours[ $part ] ?? null ) ) {
+				return false;
+			}
+		}
+		parse_str( $asked['query'] ?? '', $query );
+		return self::PAGE === ( $query['page'] ?? null );
 	}
 
 	private static function can_consent() {
