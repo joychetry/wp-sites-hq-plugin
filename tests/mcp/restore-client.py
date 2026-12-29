@@ -52,7 +52,10 @@ def ask(do, **args):
         raise Cut(str(e))
     if not raw:
         raise Cut("empty")
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return {"error": "http", "status": 200, "body": raw.decode("utf-8", "replace")}
 
 
 def sure(answer):
@@ -194,6 +197,8 @@ def make_plan(d, b):
             if p not in folders:
                 plan.append({"k": "swap" if p in whole else "dir", "r": root, "p": p, "o": mode})
         for p, f in want.items():
+            if re.search(r"(^|/)\.ht\.object-cache[^/]*\.sqlite[^/]*$", p):
+                continue  # Of a backup from before these were left out.
             if p == "wp-config.php":
                 if door().get("config", "keep") == "keep":
                     continue
@@ -284,10 +289,24 @@ def load(d, b, only=None):
 
 
 def finish(do):
-    """Asks until it is done, like the app."""
+    """Asks until it is done, like the app: an answer of the server or of a site that crashed is no answer."""
+    bad, phase = 0, None
     while True:
-        a = sure(ask(do))
+        try:
+            a = ask(do)
+        except Cut as e:
+            if str(e) != "empty":
+                raise
+            a = {"error": "http", "status": 200}  # What a site says that ends the request.
+        if a.get("error") == "http" and a["status"] in (403, 404) and phase in ("S", "U"):
+            a = {"done": True, "cache": "shut out"}  # By rules that came in with the backup. Everything is in its place.
+        if a.get("error") == "http" and a["status"] in (200, 500, 502, 503, 504) and bad < 5:
+            bad += 1
+            continue
+        phase = sure(a).get("phase")
         if a["done"]:
+            if "cache" in a:
+                note(cache=a.pop("cache"))
             if do == "discard" and "config" in door():
                 note(config=None)  # The site has its own wp-config.php again, and a snapshot compares its time too.
             return a
@@ -309,6 +328,8 @@ def snapshot(root):
     files, changed = {}, os.path.exists(STATE) and door().get("config") == "changed"
     for at, names, here in os.walk(root.encode()):
         names[:] = [n for n in names if not n.startswith(b"wpshq-restore-")]
+        if at == root.encode() + b"/wp-content/cache":
+            names[:], here = [], []  # What is kept there goes with every switch. The folder stays.
         for n in names + here:
             p = os.path.join(at, n)
             rel, s = os.path.relpath(p, root.encode()).decode("utf-8", "backslashreplace"), os.lstat(p)
@@ -363,7 +384,7 @@ class Server:
 
 
 # Every function through which the switch changes anything.
-CHANGES = ["config_in_place", "config_back", "touch", "write", "phase", "mark", "rename", "change", "maintenance", "make_folder", "second_name", "names_of", "delete"]
+CHANGES = ["keep_note", "page_cache", "tell_connector", "is_quiet", "clears", "cleared", "config_in_place", "config_back", "touch", "write", "phase", "mark", "rename", "change", "maintenance", "make_folder", "second_name", "names_of", "delete"]
 
 
 def arm(root, ctl):
@@ -372,10 +393,16 @@ def arm(root, ctl):
     file = os.path.join(root, os.path.basename(s["url"]))
     with open(file) as h:
         code = h.read()
-    cut = f"function cm_point() {{ static $n = 0; ++$n; file_put_contents( '{ctl}.n', $n ); if ( (int) @file_get_contents( '{ctl}' ) === $n ) {{ posix_kill( getmypid(), 9 ); }} }}\n"
+    cut = f"function cm_point() {{ $n = 1 + (int) @file_get_contents( '{ctl}.n' ); file_put_contents( '{ctl}.n', $n ); if ( (int) @file_get_contents( '{ctl}' ) === $n ) {{ posix_kill( getmypid(), 9 ); }} }}\n"
     for name in CHANGES:
         at = code.index("{\n", code.index(f"function wpshq_restore_{name}(")) + 2
         code = code[:at] + "\tcm_point();\n" + code[at:]
+    at = code.index("function wpshq_restore_page_cache(")
+    end = code.index("\n}\n", at)
+    code = code[:at] + code[at:end].replace("@rename(", "cm_rename(").replace("@mkdir(", "cm_mkdir(") + code[end:]
+    cut += "function cm_rename( $a, $b ) { cm_point(); return @rename( $a, $b ); }\nfunction cm_mkdir( $a ) { cm_point(); return @mkdir( $a ); }\n"
+    assert code.count("usleep( 100000 )") == 1, "the wait for old requests"
+    code = code.replace("usleep( 100000 )", "usleep( 1000 )")  # There are none here, and thousands of switches.
     port = int(s["url"].split(":")[2].split("/")[0]) + 60
     code = re.sub(r"(const WPSHQ_RESTORE_HAND = ')([^']+)", lambda m: m[1] + base64.b64encode(base64.b64decode(m[2]).replace(f":{port - 60}".encode(), f":{port}".encode())).decode(), code)  # It answers at one address.
     with open(file, "w") as h:
@@ -398,6 +425,7 @@ def ends(root):
         finish("switch")
         with open(ctl, "w") as h:
             h.write(str(at))
+        os.path.exists(ctl + ".n") and os.unlink(ctl + ".n")
         try:
             finish("keep")
             whole = True
@@ -428,9 +456,18 @@ def kills(d, root, every=1, first=1):
         unarmed = h.read()
     s, port = arm(root, ctl)
     server = Server(root, port)
+    checks, runs, work = [0], {}, f"{root}/wp-content/wpshq-restore-{s['work']}"
+    kept, cached = root + "/wp-content/cache/page.html", set()  # A page that a page cache kept.
+
+    def phase():
+        with open(work + "/journal") as h:
+            return h.read(1)
 
     def step(do, at=0):
         """One press of a button, with PHP cut off before the change number "at"; whether it was."""
+        os.path.exists(ctl + ".n") and os.unlink(ctl + ".n")  # It counts through all the requests of this press.
+        if at and phase() != {"switch": "S", "undo": "U"}[do] and os.path.isdir(os.path.dirname(kept)):
+            open(kept, "w").close()
         with open(ctl, "w") as h:
             h.write(str(at))
         try:
@@ -442,6 +479,8 @@ def kills(d, root, every=1, first=1):
         except Cut:
             server.again()
             named(do, at)
+            if phase() not in ("F", "R") and os.path.exists(kept):
+                os.unlink(kept)  # Cut off before it began, so there was no switch it had to go with.
             return True
 
     # What the files that rule PHP name. PHP remembers a .user.ini, so a file one of them names has to be there at every
@@ -468,6 +507,11 @@ def kills(d, root, every=1, first=1):
     def check(want, name, at, how):
         named(name, at)
         now = snapshot(root)
+        with open(work + "/cache") as h:
+            said = h.read()
+        if said not in ("cleared", "failed", "nothing") or os.path.exists(kept):
+            out.setdefault("wrong", []).append(["caches", name, at, how, said, os.path.exists(kept)])
+        cached.add(said)
         waits = [n for at_, _, here in os.walk(work) if at_ != work for n in here if "." in n]
         if waits:
             out.setdefault("wrong", []).append(["a server could run these", name, at, waits[:5]])
@@ -488,7 +532,6 @@ def kills(d, root, every=1, first=1):
     def as_loaded():
         mysql("SET sql_mode='';" + "".join(f"DROP TABLE {n}; CREATE TABLE {n} LIKE wp_loaded.{n}; INSERT INTO {n} SELECT * FROM wp_loaded.{n};" for n in loaded))
 
-    checks, runs, work = [0], {}, f"{root}/wp-content/wpshq-restore-{s['work']}"
     before = None
     try:
         assert len(loaded) == 4, loaded
@@ -514,7 +557,7 @@ def kills(d, root, every=1, first=1):
         out["points"] = {"switch": forward, "undo": back}
         # (which way it was going, how it is taken up again, what the site has to be then)
         for way, points, press, want in (("switch", forward, "switch", after), ("switch", forward, "undo", before), ("undo", back, "undo", before), ("undo", back, "switch", after)):
-            for at in range(first, points + 1, every):
+            for at in sorted({*range(first, points + 1, every), *range(points - 7, points + 1)}):  # The last ones are about the object cache.
                 if way == "switch":
                     step("undo")
                     as_loaded()
@@ -544,7 +587,7 @@ def kills(d, root, every=1, first=1):
         if "hand" in s:
             with open(os.path.join(root, os.path.basename(s["url"])), "w") as h:
                 h.write(unarmed)
-    out.update(runs=runs, checks=checks[0], wrong=out.get("wrong", []))
+    out.update(runs=runs, checks=checks[0], cached=sorted(cached), wrong=out.get("wrong", []))
     return out
 
 
@@ -568,8 +611,10 @@ def main():
         elif what == "plan":
             sure(ask("put", items=[{"id": n, "at": 0, "size": 4, **pack(b"EVIL")} for n, a in enumerate(args, 1) if '"file"' in a]))
             put("files", "".join(a + "\n" for a in args).encode())
-            out = ask("switch")
-            out = out.get("error") or ("switched" if out["done"] else out)
+            out = {"done": False}
+            while out.get("done") is False:
+                out = ask("switch")
+            out = out.get("error") or "switched"
         elif what == "load":
             with open(args[0] + "/backup.json") as h:
                 load(args[0], json.load(h), args[1:])

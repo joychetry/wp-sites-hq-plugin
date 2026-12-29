@@ -41,6 +41,24 @@ rs_damage() {
     sql 'ALTER TABLE wp_cm_old ADD extra INT DEFAULT 5' >/dev/null 2>&1 # already there when the site is damaged again
     wpe 'deactivate_plugins("cm-shop/cm-shop.php", true); wp_update_post(["ID" => get_option("cm_rs_post"), "post_content" => "hacked"]); $p = wp_insert_post(["post_title" => "After the backup", "post_status" => "publish"]); wp_insert_comment(["comment_post_ID" => $p, "comment_content" => "after"]); update_option("cm_rs", "after"); update_option("blogname", "Hacked"); wp_insert_user(["user_login" => "later", "user_pass" => "x", "user_email" => "later@example.com"]);' >/dev/null
 }
+# An object cache that outlives requests, as Redis does. It keeps what it has in $WORK/cache.
+kept_cache() {
+    {
+    sed 's/new WP_Object_Cache()/new CM_Kept_Cache()/' "$SITE_ROOT/wp-includes/cache.php"
+    cat <<PHP
+class CM_Kept_Cache extends WP_Object_Cache {
+	public function __construct() {
+		parent::__construct();
+		\$this->cache = unserialize( (string) @file_get_contents( '$WORK/cache' ) ) ?: array();
+		register_shutdown_function( function () { file_put_contents( '$WORK/cache', serialize( \$this->cache ), LOCK_EX ); } );
+	}
+}
+PHP
+    } >"$CONTENT/object-cache.php"
+}
+# The note that has the plugin clear the caches again: its step, or "gone". It takes three visits, the last some minutes later.
+note_step() { [[ -e $CONTENT/wpshq-restore-done.php ]] || { echo gone; return; }; sed -n 's#^// step \([0-9]\).*#\1#p' "$CONTENT/wpshq-restore-done.php" | grep . || echo 1; }
+later() { touch -d '1 minute ago' "$CONTENT/wpshq-restore-done.php"; } # some minutes went by
 rs_clean() {
     rm -rf "$CONTENT/plugins/cm-shop" "$CONTENT/plugins/evil" "$CONTENT/plugins/evil-link" "$CONTENT/uploads/cmrs" "$SITE_ROOT/wp-admin/evil.php" "$SITE_ROOT/.user.ini" "$SITE_ROOT/.htaccess" "$SITE_ROOT"/cm-*.php "$CONTENT/cm-waf-log" "${CONTENT:?}"/wpshq-restore-* "${SITE_ROOT:?}"/wpshq-restore-*.php
 }

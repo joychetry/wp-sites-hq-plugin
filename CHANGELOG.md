@@ -21,6 +21,12 @@ connector library in `connector/` has its own version, named in each entry.
   beside the running site first. Then visitors see a maintenance page for a
   moment while files and tables are switched, and for 24 hours the restore can be
   undone. A restore that is cut off at any moment can be finished or put back.
+- After a restore, and after undoing one, the site shows and does what the
+  database says at once, also when it has an object cache such as Redis: old
+  settings, plugins and people who were removed don't come back from there. The
+  cache is cleared before the site opens again, and once more some minutes later.
+  If that can't be done, the app says so. Pages kept in `wp-content/cache` go too.
+- What SQLite Object Cache keeps is left out of backups, like other caches.
 - A restore is only kept by itself when the app found the site well after it.
   Otherwise it stays open until a person decides, and what was there before stays
   on the site and takes room.

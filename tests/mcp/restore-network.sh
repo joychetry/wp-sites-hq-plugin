@@ -64,8 +64,8 @@ check 'it is switched' "$(rs switch)" '{"done": true}'
 snap restored
 # Only what belongs to connections, and the counters of the tools, differ from the day of the backup.
 check 'every file and row of every site is as on the day of the backup' "$(differs original restored | tr ' ' '\n' | grep -vE '^cm-new-waf.php$|cm-waf-log|_cm_ai_log|_cm_mcp_oauth_tokens|^structure:|^wp_([0-9]+_)?options$|^wp_usermeta$')" ''
-curl -s "$SITE/two/" >"$WORK/two"
-check 'the first visit, to another site, plans the cleanup on the main one' "$(wpe 'echo wp_next_scheduled("wpshq_restore_prune") ? "yes" : "no";') $(sub two 'echo wp_next_scheduled("wpshq_restore_prune") ? "yes" : "no";')" 'yes no'
+curl -s "$SITE/two/" >"$WORK/two"; sleep 1.1; curl -s "$SITE/two/" >/dev/null
+check 'the second visit, to another site, plans the cleanup on the main one' "$(wpe 'echo wp_next_scheduled("wpshq_restore_prune") ? "yes" : "no";') $(sub two 'echo wp_next_scheduled("wpshq_restore_prune") ? "yes" : "no";')" 'yes no'
 check 'the deleted site is back, the new one is gone' "$(sub three 'echo get_option("cm_rs");') $(sql 'SELECT GROUP_CONCAT(path ORDER BY blog_id) FROM wp_blogs') $(sql "SHOW TABLES LIKE 'wp\\_${FOUR}\\_%'")" 'before /,/two/,/three/ '
 check 'the second one shows that day' "$(sub two 'echo get_option("cm_rs"), " ", get_post(get_option("cm_rs_post"))->post_content;')" 'before '
 
@@ -95,7 +95,7 @@ rs switch >/dev/null; curl -s "$SITE/" >/dev/null; FIVE=$(new_site five); OF_FIV
 check 'a site made after the switch gets the number of another one, and lets apps in' "$FIVE $(works five "$OF_FIVE") $(lets_in five)" "$FOUR works lets in parked"
 rs undo >/dev/null; curl -s "$SITE/four/" >/dev/null
 check 'back again, the other one has none of its connections, and lets nobody in because of it' "$(sql "SELECT COUNT(*) FROM wp_${FOUR}_cm_mcp_oauth_tokens WHERE family = '${OF_FIVE#* }'") $(lets_in four)" '0 off'
-rs discard >/dev/null; check 'and nothing is left' "$(find "$SITE_ROOT" -name 'wpshq-restore-*'; sql 'SHOW TABLES' | grep wpshq)" ''
+rs discard >/dev/null; check 'and nothing is left' "$(find "$SITE_ROOT" -name 'wpshq-restore-*' ! -name wpshq-restore-done.php; sql 'SHOW TABLES' | grep wpshq)" ''
 
 # --- A site that comes back finds its number taken by another one
 wpe "require_once ABSPATH . 'wp-admin/includes/ms.php'; wp_delete_site($FOUR);" >/dev/null; sql "ALTER TABLE wp_blogs AUTO_INCREMENT = $THREE"

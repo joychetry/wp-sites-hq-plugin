@@ -97,13 +97,17 @@ revive; open; rs use site "$WORK/b" >/dev/null; check 'one that is to stay can n
 # --- Folders elsewhere: a server of its own, with the WordPress folder in one that is the site's too. The backup is told so.
 UP=$WORK/up PORT=$(($(cut -d: -f3 <<<"$SITE") + 80)); mkdir -p "$UP/web"
 php -S "127.0.0.1:$PORT" -t "$UP/web" >/dev/null 2>&1 & ELSEWHERE=$!; sleep 0.5
-rm -rf "$WORK/o"; cp -a "$WORK/b" "$WORK/o"; python3 - "$WORK/o" "http://127.0.0.1:$PORT" <<'PY'
+revive; kept_cache; rm -f "$WORK/cache"; touch -d '2001-02-03 04:05:06' "$CONTENT/object-cache.php"; cp -p "$CONTENT/object-cache.php" "$WORK/"
+rm -rf "$WORK/o"; cp -a "$WORK/b" "$WORK/o"; cp -p "$WORK/object-cache.php" "$WORK/o/files/wordpress/wp-content/"; python3 - "$WORK/o" "http://127.0.0.1:$PORT" <<'PY'
 import base64, json, os, sys
 name = lambda p: base64.b64decode(p[4:]) if p.startswith("b64:") else p.encode()
 def out(p):
     try: return p.decode()
     except UnicodeDecodeError: return "b64:" + base64.b64encode(p).decode()
 d, url = sys.argv[1:]; j = json.load(open(d + "/backup.json")); had = j["lists"]["wordpress"]
+p = d + "/files/wordpress/wp-config.php"; s = os.stat(p); t = open(p).read().replace("<?php", "<?php\ndefine( 'WP_CONTENT_DIR', __DIR__ . '/app' );", 1); open(p, "w").write(t); os.utime(p, ns=(s.st_atime_ns, s.st_mtime_ns))
+next(f for f in had["files"] if f["path"] == "wp-config.php")["size"] = len(t.encode())
+s = os.stat(d + "/files/wordpress/wp-content/object-cache.php"); had["files"].append({"path": "wp-content/object-cache.php", "size": s.st_size, "mtime": int(s.st_mtime), "mode": s.st_mode & 0o777})
 j["start"]["layout"].update(address=url, folders={k: v.replace("wp-content", "../app", 1) if v else v for k, v in j["start"]["layout"]["folders"].items()})
 j["start"]["layout"]["folders"]["config"] = ".."
 inside = lambda e: name(e["path"]).startswith(b"wp-content/")
@@ -112,13 +116,14 @@ j["lists"] = {"wordpress": of(lambda e: not inside(e) and e["path"] not in ("wp-
 os.rename(d + "/files/wordpress/wp-content", d + "/files/content"); os.mkdir(d + "/files/config"); os.rename(d + "/files/wordpress/wp-config.php", d + "/files/config/wp-config.php")
 json.dump(j, open(d + "/backup.json", "w"))
 PY
-revive; rm -rf "$WORK/want"; mkdir "$WORK/want"; cp -a "$SITE_ROOT" "$WORK/want/web"; mv "$WORK/want/web/wp-content" "$WORK/want/app"; mv "$WORK/want/web/wp-config.php" "$WORK/want/"; chmod 755 "$WORK/want/web" # its own mode is not in a backup
+rm -rf "$WORK/want"; mkdir "$WORK/want"; cp -a "$SITE_ROOT" "$WORK/want/web"; mv "$WORK/want/web/wp-content" "$WORK/want/app"; rm "$WORK/want/web/wp-config.php"; cp -p "$WORK/o/files/config/wp-config.php" "$WORK/want/"; chmod 755 "$WORK/want/web" # its own mode is not in a backup
 elsewhere() { BK_URL=http://127.0.0.1:$PORT/wp-json/x rs hand "$WORK/o" "$UP/web" >/dev/null; }
 tree() { rs snapshot "$1" "$WORK/$2" | grep -vx '{}'; }
 mariadb_sql -e 'DROP DATABASE wp; CREATE DATABASE wp CHARACTER SET utf8mb4'; tree "$UP" before; elsewhere
 check 'elsewhere: the folders outside are named for a person' "$(ask '{"do":"open"}' | jq -c .outside)" "[\"$UP/app\",\"$UP\"]"
 check 'elsewhere: the working folder is in wp-content' "$(find "$UP" -name "wpshq-restore-$(door work)" | sed "s#$UP##")" "/app/wpshq-restore-$(door work)"
 rs use backup "$WORK/o" >/dev/null; rs send "$WORK/o" >/dev/null; check 'elsewhere: switched' "$(rs switch)" '{"done": true}'; tree "$UP" restored; tree "$WORK/want" wanted
+check 'elsewhere: its object cache is found and cleared' "$(jq -r .cache "$RS_STATE")" cleared
 check 'elsewhere: every file is where it was' "$(files_differ wanted restored | xargs)" ''; whole 'elsewhere: and every table'
 rs undo >/dev/null; check 'elsewhere: undone and thrown away, both folders are empty' "$(rs discard)$(tree "$UP" after; rs differs "$WORK/before" "$WORK/after")" '{"done": true, "file_left": false}[]'
 # So a person must not be told to put the file beside wp-config.php, which is one folder up here.
