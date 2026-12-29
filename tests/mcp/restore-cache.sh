@@ -192,8 +192,9 @@ for WAY in site hand; do
     NOISE="echo \"junk\"; header( \"X-Junk: 1\" ); header( \"Content-Type: text\\/plain\" ); http_response_code( 500 ); ini_set( \"display_errors\", \"1\" ); error_reporting( E_ALL ); set_error_handler( function () { echo \"error\"; } ); set_exception_handler( function () { echo \"exception\"; } ); chdir( \"\\/\" ); ob_start( function ( \$b ) { return \"mine\" . \$b; } ); register_shutdown_function( function () { echo \"late\"; } );"
     for file in "$DROPIN" "$CONFIG"; do
         name=$(basename "$file")
-        warm; in_clearing "$file" "$NOISE"; ask "{\"do\":\"$([[ $LIVE == B ]] && echo switch || echo undo)\"}" >/dev/null; LIVE=$([[ $LIVE == B ]] && echo A || echo B)
+        rm -f "$WORK/vars"; warm; in_clearing "$file" "file_put_contents( \"${WORK//\//\\/}\/vars\", serialize( array( \$_SERVER, \$_ENV, \$_REQUEST ) ) ); $NOISE"; ask "{\"do\":\"$([[ $LIVE == B ]] && echo switch || echo undo)\"}" >/dev/null; LIVE=$([[ $LIVE == B ]] && echo A || echo B)
         check "$WAY, $name prints, sends headers and changes settings: the answer is whole" "$(curl -s -i -H "X-WPSHQ-Restore: $(jq -r .secret "$RS_STATE")" -d '{"do":"settle"}' "$(jq -r .url "$RS_STATE")" | tr -d '\r' | grep -v '^Date\|^Host\|^Connection\|^X-Powered' | xargs -d '\n') $(reads)" "HTTP/1.1 200 OK Cache-Control: no-store Content-Type: application/json X-Content-Type-Options: nosniff  {\"done\":true,\"cache\":\"cleared\"} right"
+        check "$WAY, $name finds no secret in the request's variables" "$(grep -c REMOTE_ADDR "$WORK/vars") $(grep -c -e X_WPSHQ -e "$(jq -r .secret "$RS_STATE")" "$WORK/vars")" '1 0'
         cp "$WORK/dropin" "$DROPIN"; cp "$WORK/config" "$CONFIG"
         for how in crash:'cm_no_such_function();' exit:'exit( "bye" );'; do
             warm; in_clearing "$file" "${how#*:}"; turn; OPEN=$(ls "$SITE_ROOT/.maintenance" 2>/dev/null; said); WAS=$(reads); visit; R=$(reads)
