@@ -129,6 +129,7 @@ LIVE=B
 # The cache is full of what the live side has.
 warm() { no_note; redis FLUSHALL >/dev/null; visit; reads >/dev/null; [[ $(holds) == "$LIVE" ]] || check 'the cache holds this side' no yes; }
 turn() { if [[ $LIVE == B ]]; then rs switch; LIVE=A; else rs undo; LIVE=B; fi >"$WORK/said"; [[ $(cat "$WORK/said") == '{"done": true}' && ! -e $SITE_ROOT/.maintenance ]] || cat "$WORK/said"; }
+opens_in() { php -r 'require $argv[1]; $left = $upgrading + 600 - time(); echo $left > 0 && $left <= 60 ? "yes" : "no, $left";' "$SITE_ROOT/.maintenance"; }
 said() { jq -r .cache "$RS_STATE"; }
 let_in() { [[ $(code -b "$1" "$SITE/wp-admin/profile.php") == 200 ]] && echo in || echo out; }
 first() { # the kinds of request that can be the first
@@ -202,11 +203,19 @@ for WAY in site hand; do
             cp "$WORK/dropin" "$DROPIN"; cp "$WORK/config" "$CONFIG"
         done
     done
-    warm; in_clearing "$DROPIN" 'sleep( 4 );'; DO="{\"do\":\"$([[ $LIVE == B ]] && echo switch || echo undo)\"}"; ask "$DO" >/dev/null; LIVE=$([[ $LIVE == B ]] && echo A || echo B)
-    ask "$DO" >"$WORK/hangs" & OLD=$!; sleep 1; R=$(ask "$DO"); OPEN=$(ls "$SITE_ROOT/.maintenance" 2>/dev/null); wait "$OLD"
+    warm; in_clearing "$DROPIN" 'sleep( 4 );'; DO="{\"do\":\"$([[ $LIVE == B ]] && echo switch || echo undo)\"}"; ask "$DO" >/dev/null; LIVE=$([[ $LIVE == B ]] && echo A || echo B); T=$(opens_in)
+    ask "$DO" >"$WORK/hangs" & OLD=$!; sleep 1; T+=" $(opens_in)"; R=$(ask "$DO"); OPEN=$(ls "$SITE_ROOT/.maintenance" 2>/dev/null); wait "$OLD"
+    check "$WAY: if nobody asks any more, WordPress opens the site within a minute, before the clearing and in it" "$T" 'yes yes'
     check "$WAY, a cache that hangs: whoever asks again gets the site open, and the one that hung changes nothing any more" "$(jq -c . <<<"$R")$OPEN $(jq -c . "$WORK/hangs") $(ask '{"do":"settle"}' | jq -c .)" '{"done":true,"cache":"failed"} {"done":false} {"done":true,"cache":"failed"}'
     cp "$WORK/dropin" "$DROPIN"
-    warm; sed -i 's/^function wp_cache_flush() {/&\n\treturn true;/' "$DROPIN"; turn; check "$WAY, a flush that does nothing and says it did" "$(said)" failed; cp "$WORK/dropin" "$DROPIN"
+    while IFS='|' read -r -u3 what does; do
+        warm; sed -i "s/^function wp_cache_flush() {/&\n\t$does/" "$DROPIN"; turn; check "$WAY, a flush that $what" "$(said)" failed; cp "$WORK/dropin" "$DROPIN"
+    done 3<<'FLUSH'
+does nothing and says it did|return true;
+clears it and says it didn't|$GLOBALS["wp_object_cache"]->flush(); return false;
+clears a part|return wp_cache_delete( "alloptions", "options" );
+puts the old list back|$old = wp_cache_get( "alloptions", "options", true ); $GLOBALS["wp_object_cache"]->flush(); return wp_cache_set( "alloptions", $old, "options" );
+FLUSH
     warm; echo "<?php require_once ABSPATH . WPINC . '/cache.php';" >"$DROPIN"; turn; check "$WAY, a drop-in that gives up in this request" "$(said)" failed; cp "$WORK/dropin" "$DROPIN"
     # One like W3 Total Cache's, which needs files that nobody has loaded yet.
     mkdir "$CONTENT/plugins/w3-total-cache"; echo '<?php namespace W3TC; class Dispatcher {}' >"$CONTENT/plugins/w3-total-cache/w3-total-cache-api.php"
