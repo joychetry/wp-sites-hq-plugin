@@ -298,7 +298,8 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
   `done: false` after the last rename, and the request after that clears it before
   the maintenance page goes. This is the one step in which the restore file runs
   code of the site: `wp-load.php` with `SHORTINIT`, so `wp-config.php` and the
-  drop-in, but no plugin, no theme and no page cache. The last answer of `switch`,
+  drop-in, but no plugin, no theme and no page cache. (W3 Total Cache's drop-in
+  works only with the plugin's own classes, so those are loaded for it.) The last answer of `switch`,
   `undo` and `settle` has `cache`: `cleared` (and looked at whether that is true),
   `nothing` (there is none) or `failed`. It is tried once: if a file of the site
   ends the request, the next one opens the site and says `failed`. `clear` does

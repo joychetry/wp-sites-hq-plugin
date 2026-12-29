@@ -21,6 +21,7 @@ for slug in redis-cache wp-super-cache; do
 done
 mkdir "$WORK/redis"
 "$SERVER" --port "$RPORT" --bind 127.0.0.1 --save '' --appendonly no --dir "$WORK/redis" >"$WORK/redis/log" 2>&1 & REDIS=$!
+trap 'kill "$REDIS" 2>/dev/null; revoke "$MCP_UUID"; revoke "$PLAIN_UUID"' EXIT
 # One command as Redis' protocol has it, and its answer in one line. RDB: of another of its databases.
 redis() { local a; exec 9<>"/dev/tcp/127.0.0.1/$RPORT"; { printf '*2\r\n$6\r\nSELECT\r\n$1\r\n%s\r\n' "${RDB:-0}"; printf '*%d\r\n' $#; for a; do printf '$%d\r\n%s\r\n' "${#a}" "$a"; done; printf '*1\r\n$4\r\nQUIT\r\n'; } >&9; tr -d '\r' <&9 | sed '1d;$d' | grep -v '^[*$]' | tr '\n' ' ' | sed 's/ $//'; exec 9>&-; }
 for _ in $(seq 50); do [[ $(redis PING 2>/dev/null) == +PONG ]] && break; sleep 0.1; done
@@ -143,6 +144,7 @@ open_hand() { rs hand "$WORK/b" "$SITE_ROOT" >/dev/null; ask '{"do":"open"}' >/d
 # --- The day of the backup, and today
 (cd "$SITE_ROOT" && $WP_CMD plugin activate redis-cache wp-super-cache --quiet) >/dev/null 2>&1
 side A; visit; rs backup "$WORK/b" >/dev/null || { echo 'FAIL no backup'; exit 1; }
+login "$WORK/admin"; curl -s -o /dev/null -b "$WORK/admin" "$SITE/wp-admin/profile.php" # A plugin that was just switched on may send the first administrator to its own page.
 side B; check 'the cache works, and today it holds today' "$(visit; reads) $(holds)" 'right B'
 
 part() { [[ ${CACHE_ONLY:-$1} == "$1" ]]; }
@@ -204,6 +206,11 @@ for WAY in site hand; do
     check "$WAY, a cache that hangs: whoever asks again gets the site open, and the one that hung changes nothing any more" "$(jq -c . <<<"$R")$OPEN $(jq -c . "$WORK/hangs") $(ask '{"do":"settle"}' | jq -c .)" '{"done":true,"cache":"failed"} {"done":false} {"done":true,"cache":"failed"}'
     cp "$WORK/dropin" "$DROPIN"
     warm; sed -i 's/^function wp_cache_flush() {/&\n\treturn true;/' "$DROPIN"; turn; check "$WAY, a flush that does nothing and says it did" "$(said)" failed; cp "$WORK/dropin" "$DROPIN"
+    warm; echo "<?php require_once ABSPATH . WPINC . '/cache.php';" >"$DROPIN"; turn; check "$WAY, a drop-in that gives up in this request" "$(said)" failed; cp "$WORK/dropin" "$DROPIN"
+    # One like W3 Total Cache's, which needs files that nobody has loaded yet.
+    mkdir "$CONTENT/plugins/w3-total-cache"; echo '<?php namespace W3TC; class Dispatcher {}' >"$CONTENT/plugins/w3-total-cache/w3-total-cache-api.php"
+    warm; { echo "<?php // W3TC_DIR"; echo "if ( ! class_exists( 'W3TC\\Dispatcher' ) ) { require_once ABSPATH . WPINC . '/cache.php'; } else { require_once '$WORK/dropin.php'; }"; } >"$DROPIN"; cp "$WORK/dropin" "$WORK/dropin.php"
+    turn; check "$WAY, a drop-in that needs W3 Total Cache's files" "$(said) $(ask '{"do":"clear"}' | jq -r .cache)" 'cleared cleared'; cp "$WORK/dropin" "$DROPIN"; check "$WAY: and it is really clear" "$(reads)" right; rm -r "$CONTENT/plugins/w3-total-cache"
     warm; kill -STOP "$REDIS"; T=$(date +%s); turn; T=$(($(date +%s) - T)); kill -CONT "$REDIS"; check "$WAY, a server that doesn't answer" "$(said) $((T < 40)) $(ls "$SITE_ROOT/.maintenance" 2>/dev/null)" 'failed 1 '
 
     # --- The note: a second chance, once more some minutes later, and not for whoever likes to ask
