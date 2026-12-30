@@ -317,7 +317,8 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
   request that sees it clears the object cache and asks known page caches to clear
   themselves; the next one plans the daily cleanup; the first one five minutes
   later clears once more, for requests from before the switch that outlived the
-  wait, and deletes it. `keep` and `discard` leave it where a WordPress with this
+  wait, and deletes it. The command line clears too but leaves the note as it is:
+  some caches are in the web server's memory. `keep` and `discard` leave it where a WordPress with this
   plugin will find it.
 - **While a restore is open** WordPress's own automatic updates wait, and tools
   that change something are refused to everybody but the app

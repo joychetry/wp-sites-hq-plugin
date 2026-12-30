@@ -239,7 +239,8 @@ FLUSH
     [[ $LIVE == A ]] || check 'the switch' "$(cat "$WORK/said")" 'done'
     crowd; R="$(($(flushes) - F))"; sleep 1.1; crowd; crowd; R+=", $(note_step) $(($(flushes) - F))"; RDB=1 redis COPY cm_old "$KEY" DB 0 REPLACE >/dev/null; OLD=$(reads); crowd
     check "$WAY: twenty first visitors clear it once, and not again before some minutes went by" "$R, $(note_step) $(($(flushes) - F))" '2, 3 2, 3 2'
-    later; crowd; visit; check "$WAY: then once more, for a request from before that put the old list back, and never again" "$([[ $OLD == *blogname* ]] && echo old) $(reads) $(note_step) $(($(flushes) - F))" 'old right gone 3'
+    later; wpe 'echo 1;' >/dev/null; check "$WAY: the command line doesn't reach every cache, so it leaves the note to a visit" "$(note_step) $(($(flushes) - F))" '3 3'
+    RDB=1 redis COPY cm_old "$KEY" DB 0 REPLACE >/dev/null; crowd; visit; check "$WAY: then once more, for a request from before that put the old list back, and never again" "$([[ $OLD == *blogname* ]] && echo old) $(reads) $(note_step) $(($(flushes) - F))" 'old right gone 4'
     RDB=1 redis COPY cm_old "$KEY" DB 0 REPLACE >/dev/null; check "$WAY: the app has it cleared again before the restore ends" "$(ask '{"do":"clear"}' | jq -c .) $(reads)" '{"done":true,"cache":"cleared"} right'
 
     # --- Thrown away at once

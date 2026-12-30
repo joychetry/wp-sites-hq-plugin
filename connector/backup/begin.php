@@ -271,6 +271,10 @@ function wpshq_restore_prune( $now = false ) {
  * Each happens once, whoever asks and however often: the note says so before anything is cleared.
  */
 function wpshq_restore_first_request() {
+	if ( 'cli' === PHP_SAPI ) {
+		wp_cache_flush(); // Some caches are in the web server's memory, out of reach from here. So the note stays for a visit.
+		return;
+	}
 	$file = WP_CONTENT_DIR . '/wpshq-restore-done.php';
 	$note = @fopen( $file, 'r+b' );
 	if ( ! $note || ! flock( $note, LOCK_EX | LOCK_NB ) ) {
