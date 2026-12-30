@@ -88,6 +88,14 @@ path_attacks
 for p in .maintenance "$(basename "$(file)")" "wp-content/$(basename "$(work)")" "wp-content/$(basename "$(work)")/site.php" wp-content/cache/x wp-content/debug.log wp-content/plugins/cm-shop/.git/config; do
     check "never touched: $(sed -E 's/[0-9a-f]{32}/x/' <<<"$p")" "$(rs plan "$(line gone "$p")") $(rs plan "$(line file "$p")")" '"not_allowed" "not_allowed"'
 done
+# Folders with these names are in no backup. Files are, as a plugin that was cloned may have one, and so are links.
+mkdir -p "$F/node_modules/x"
+check 'nor a folder no backup has, itself' "$(for k in gone file dir swap; do rs plan "$(line $k wp-content/uploads/cmbk/node_modules)"; done | sort -u)" '"not_allowed"'
+rm -r "${F:?}/node_modules"; echo 'gitdir: ../x' >"$F/.git"; ln -s a.txt "$F/node_modules"
+check 'but a file or a link with such a name goes' "$(rs plan "$(line gone wp-content/uploads/cmbk/.git)" "$(line gone wp-content/uploads/cmbk/node_modules)") $(there "$F/.git")" '"switched" gone'
+again; check 'and comes back' "$(cat "$F/.git") $(readlink "$F/node_modules")" 'gitdir: ../x a.txt'
+check 'a file with such a name comes in, a folder does not' "$(rs plan "$(line file wp-content/uploads/cmbk/.git)") $(cat "$F/.git") $(again; rs plan "$(line dir wp-content/uploads/cmbk/.git)")" '"switched" EVIL "not_allowed"'
+again; rm "$F/.git" "$F/node_modules"
 check 'what a restore needs can not be replaced as a whole' "$(rs plan "$(line gone wp-content)") $(rs plan "$(line swap wp-content)")" '"not_allowed" "not_allowed"'
 check 'a file behind a link, unless a folder takes the place of the link' "$(rs plan "$(line file wp-content/uploads/cmbk/link-dir/new.txt)") $(rs plan "$(line gone wp-content/uploads/cmbk/link-dir)" "$(line file wp-content/uploads/cmbk/link-dir/new.txt)") $(rs plan "$(line dir wp-content/uploads/cmbk/link-dir)" "$(line file wp-content/uploads/cmbk/link-dir/new.txt)") $(outside)" '"not_allowed" "not_allowed" "switched" safe'
 again
