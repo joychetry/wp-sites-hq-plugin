@@ -320,7 +320,8 @@ for WAY in site hand; do
     done
     rs discard >/dev/null
 done
-mariadb_sql -e 'DROP DATABASE wp; CREATE DATABASE wp CHARACTER SET utf8mb4'; mariadb_sql wp <"$WORK/single.sql"; cp -p "$WORK/single.php" "$CONFIG"
+mariadb_sql -e 'DROP DATABASE wp; CREATE DATABASE wp CHARACTER SET utf8mb4'; sed "s/SQL_MODE='NO_AUTO_VALUE_ON_ZERO'/SQL_MODE='NO_AUTO_VALUE_ON_ZERO,ALLOW_INVALID_DATES'/" "$WORK/single.sql" | mariadb_sql wp; cp -p "$WORK/single.php" "$CONFIG"
+check "the site is there again for the next suite" "$(wpe 'echo count(get_users(["login" => "admin"]));')" 1
 fi
 
 kill "$REDIS"; wait "$REDIS" 2>/dev/null
