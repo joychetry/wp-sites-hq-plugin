@@ -155,7 +155,9 @@ They hand out `wp-config.php` and every row, so read this before changing them.
   in between: read it again from the start. Names that are not UTF-8 travel as
   `b64:<base64>`. Links, and folders that can't be entered, are named in
   `problems`. `wpshq_backup_left_out()` is the one place that decides what is
-  left out, for the list and for reading.
+  left out, for the list and for reading. What a person has the app leave out,
+  by file type or folder, is listed all the same: the app sorts it out and
+  doesn't read it.
 - **Tables.** Those with the site's prefix. A users table with another prefix
   (`CUSTOM_USER_TABLE`) is included if it is in the same database and no other
   site has roles in it. Everything else in the database is in `left_out` with a

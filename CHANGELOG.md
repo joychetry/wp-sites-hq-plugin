@@ -27,6 +27,8 @@ connector library in `connector/` has its own version, named in each entry.
   cache is cleared before the site opens again, and once more some minutes later.
   If that can't be done, the app says so. Pages kept in `wp-content/cache` go too.
 - What SQLite Object Cache keeps is left out of backups, like other caches.
+- File types and folders you leave out in the WP Sites HQ app, at first `.zip`
+  files, aren't read for a backup, and a restore leaves them on the site.
 - A restore is only kept by itself when the app found the site well after it.
   Otherwise it stays open until a person decides, and what was there before stays
   on the site and takes room.
