@@ -257,7 +257,8 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
 - **The switch** first looks at every line of the plan. Then the maintenance
   page goes up and it waits until no other connection has the site's database
   open, ten seconds at most: a request that began before would write what it read
-  into the other database. Then all tables are renamed in one statement and each file with
+  into the other database. A switch that is taken up after WordPress has opened the
+  site again waits anew. Then all tables are renamed in one statement and each file with
   `rename()`: what is there to `.old` (tables: `wpshqo_`), what comes in to its
   place. Nothing is deleted or copied. `journal` holds the phase and one byte
   per line, so after a stop `switch` goes on and `undo` goes back, from any

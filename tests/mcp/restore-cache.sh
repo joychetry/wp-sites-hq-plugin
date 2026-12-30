@@ -10,6 +10,7 @@
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/backup-lib.sh"
 . "$(dirname "$0")/restore-lib.sh"
+work() { echo "$CONTENT/wpshq-restore-$(jq -r .work "$RS_STATE")"; }
 RPORT=${CM_REDIS_PORT:-$(($(cut -d: -f3 <<<"$SITE") + 90))}
 SERVER=${CM_REDIS:-$(command -v valkey-server redis-server | head -1)}
 [[ -n $SERVER ]] || { echo 'FAIL no redis-server or valkey-server here (CM_REDIS: its path), so nothing was tested'; exit 1; }
@@ -186,6 +187,15 @@ for WAY in site hand; do
     done
     warm; mariadb_sql wp -e 'SELECT SLEEP(14)' >/dev/null & OLD=$!; sleep 0.2; T=$(date +%s); turn; T=$(($(date +%s) - T))
     check "$WAY: one that doesn't end is waited for ten seconds and no longer" "$((T >= 9 && T <= 13)) $(said) $(reads)" '1 cleared right'; kill "$OLD" 2>/dev/null; wait "$OLD" 2>/dev/null; turn
+
+    # PHP died while it waited, WordPress opened the site, and somebody goes on with the restore later: there are visitors again.
+    waits() { rm -f "$(work)/cache"; printf F | dd of="$(work)/journal" conv=notrunc bs=1 status=none; printf %s "$(($(date +%s) + $1))" >"$(work)/wait"; }
+    warm; waits -30; rm -f "$WORK/gate/"*; curl -s -o /dev/null -H 'X-CM-Test: hold' "$SITE/$(u)" & OLD=$!
+    until [[ -e $WORK/gate/at ]]; do sleep 0.05; done
+    (until [[ -e $SITE_ROOT/.maintenance ]]; do sleep 0.02; done; sleep 1.5; touch "$WORK/gate/go") & GO=$!
+    turn; wait "$OLD" "$GO"; check "$WAY: a switch that is taken up again waits for old requests once more" "$(said) $(foreign) $(reads)" 'cleared none right'; turn
+    warm; mariadb_sql wp -e 'SELECT SLEEP(25)' >/dev/null & OLD=$!; sleep 0.2; waits 3600; T=$(date +%s); ask '{"do":"switch"}' >/dev/null; LIVE=A; T=$(($(date +%s) - T))
+    check "$WAY: a clock that was put back doesn't make the wait longer" "$((T <= 13)) $(head -c1 "$(work)/journal")" '1 S'; kill "$OLD" 2>/dev/null; wait "$OLD" 2>/dev/null; ask '{"do":"settle"}' >/dev/null; turn
 
     # --- What the site's files do meanwhile
     cp "$DROPIN" "$WORK/dropin"; cp "$CONFIG" "$WORK/config"

@@ -2430,6 +2430,17 @@ function wpshq_restore_maintenance( $c, $on, $seconds = 600 ) {
 }
 
 /**
+ * Whether our maintenance page still keeps visitors out.
+ *
+ * @param array $c Context.
+ * @return bool
+ */
+function wpshq_restore_is_closed( $c ) {
+	$text = (string) @file_get_contents( $c['site']['roots']['wordpress'] . '/.maintenance' );
+	return str_contains( $text, wpshq_restore_mine( $c ) ) && preg_match( '/= (\d+);/', $text, $found ) && time() - $found[1] < 600;
+}
+
+/**
  * Renames a file, folder or link between its place in the site and the working folder. Both are on one disk.
  *
  * @param array  $target From wpshq_restore_target().
@@ -2892,6 +2903,8 @@ function wpshq_restore_go( $c, $back ) {
 				unlink( $c['work'] . '/' . $said ); // Said of another switch.
 			}
 		}
+	}
+	if ( wpshq_restore_journal( $c )['phase'] !== $way || ! wpshq_restore_is_closed( $c ) ) { // Also one that is taken up when WordPress has opened the site again.
 		wpshq_restore_keep_note( $c, 'wait', (string) ( time() + 10 ) );
 	}
 	wpshq_restore_phase( $c, $way );
@@ -2944,7 +2957,11 @@ function wpshq_restore_keep_note( $c, $name, $text ) {
 function wpshq_restore_is_quiet( $c ) {
 	$note  = $c['work'] . '/wait';
 	$until = (int) @file_get_contents( $note ); // None: it was waited already.
-	$free  = 0;
+	if ( $until > time() + 10 ) { // The clock was put back.
+		$until = time() + 10;
+		wpshq_restore_keep_note( $c, 'wait', (string) $until );
+	}
+	$free = 0;
 	while ( time() < $until && $free < 2 ) { // Twice, because one may be about to open its connection.
 		if ( wpshq_restore_late( $c ) ) {
 			return false;
