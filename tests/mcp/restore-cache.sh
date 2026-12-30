@@ -261,11 +261,35 @@ for way in switch undo; do
     check "$way: kept pages are put away, and new ones are kept" "$WAS, $R $(page) $(($(kept) > 0))" "$([[ $LIVE == A ]] && echo 'BB 1, 0 same A A 1' || echo 'AA 1, 0 same B B 1')"
 done
 check 'no server runs what was put away' "$(stat -c %a "$CONTENT/wpshq-restore-$(jq -r .work "$RS_STATE")"/pages[0-9]* | sort -u)" 0
+# More of them than PHP has memory for: their names alone are 18 MB.
+mkdir -p "$WORK/many/cache" "$WORK/many/work"; python3 -c "
+import os, sys
+for i in range(150000): os.close(os.open('%s/wp-cache-%032x.html' % (sys.argv[1], i), os.O_CREAT))" "$WORK/many/cache"
+check 'very many kept pages in one folder are put away and deleted' "$(php -d memory_limit=16M -d display_errors=0 -r '
+	define( "ABSPATH", "/" ); require $argv[1];
+	$c = wpshq_restore_context( $argv[2] . "/work", array( "places" => array( "left_out" => array( $argv[2] . "/cache" => "cache" ) ) ) );
+	wpshq_restore_page_cache( $c ); echo count( scandir( $argv[2] . "/cache" ) ) - 2, " ";
+	do { $c["deadline"] = microtime( true ) + 20; } while ( ! wpshq_restore_remove_work( $c ) ); echo file_exists( $argv[2] . "/work" ) ? "left" : "gone";' "$CONTENT/plugins/wp-sites-hq/connector/backup/restore.php" "$(realpath "$WORK/many")")" '0 gone'
 rm -rf "$CONTENT/cache"; mkdir "$WORK/elsewhere"; touch "$WORK/elsewhere/x"; ln -s "$WORK/elsewhere" "$CONTENT/cache"; turn
 check 'a link in its place is left alone' "$(readlink "$CONTENT/cache") $(ls "$WORK/elsewhere") $(cat "$WORK/said")" "$WORK/elsewhere x {\"done\": true}"; rm "$CONTENT/cache"; turn
 page >/dev/null; page >/dev/null; rs discard >/dev/null
 rs begin >/dev/null; rs send "$WORK/b" files >/dev/null; touch "$CONTENT/cache/cm-mark"; rs switch >/dev/null; check 'only files: kept pages stay, no table changed' "$(ls "$CONTENT/cache/cm-mark" | wc -l)" 1; rs undo >/dev/null; rs discard >/dev/null
 check 'nothing is left' "$(find "$SITE_ROOT" -name 'wpshq-restore-*' ! -name wpshq-restore-done.php; sql 'SHOW TABLES' | grep wpshq)" ''
+
+# Pages that another user of the server made: PHP can put their folder away but not delete them.
+as_root() { if ((EUID)); then unshare --map-auto --map-root-user "$@"; else "$@"; fi; }
+if as_root true 2>/dev/null; then
+    for end in keep discard; do
+        side B >/dev/null; LIVE=B; rs begin >/dev/null; rs send "$WORK/b" >/dev/null
+        mkdir -p "$CONTENT/cache/theirs"; echo x >"$CONTENT/cache/theirs/page.html"; as_root chown -R 33:33 "$CONTENT/cache/theirs"; turn; [[ $end == keep ]] || turn
+        R=$(for _ in 1 2 3; do ask "{\"do\":\"$end\"}"; done | jq -r 'select(.done) | .done' | head -1)
+        check "$end ends, though PHP can't delete some of the kept pages, and nobody gets to see them" "$R $(find "$SITE_ROOT" -name 'wpshq-restore-*' ! -name wpshq-restore-done.php | wc -l) $(stat -c %a "$CONTENT/cache"/wpshq-* | xargs)" 'true 0 0'
+        as_root rm -rf "$CONTENT/cache"
+    done
+    side B >/dev/null; LIVE=B
+else
+    echo 'SKIP kept pages of another user: neither root nor somebody who may have others (/etc/subuid)'
+fi
 
 # --- Files of an object cache in an older backup
 mkdir -p "$WORK/b/files/wordpress/wp-content"; echo old >"$WORK/b/files/wordpress/wp-content/.ht.object-cache.sqlite"

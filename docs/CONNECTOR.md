@@ -305,9 +305,14 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
   `nothing` (there is none) or `failed`. It is tried once: if a file of the site
   ends the request, the next one opens the site and says `failed`. `clear` does
   the same while the site is open, for the app to ask before `keep` and `discard`.
+  Once `switch` or `undo` has answered with phase `S` or `U`, ask for `settle`.
+  Send no `typed` with `settle` and `clear`: they need none, and code of the site
+  could read it.
 - **Kept pages.** When tables were switched, `wp-content/cache` is moved into the
   working folder and an empty folder takes its place, if it is a folder of its own
-  on the same disk.
+  on the same disk. What PHP can't delete of it at the end, because another user of
+  the server owns it, goes back into `wp-content/cache` as a closed folder
+  `wpshq-<random>`.
 - **The note for the plugin**, `wp-content/wpshq-restore-done.php`: the first
   request that sees it clears the object cache and asks known page caches to clear
   themselves; the next one plans the daily cleanup; the first one five minutes
