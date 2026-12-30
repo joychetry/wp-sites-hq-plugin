@@ -179,6 +179,7 @@ again
 printf '<?php $upgrading = %s;' "$(date +%s)" >"$SITE_ROOT/.maintenance"
 check 'an update is running' "$(rs plan "$(line file new.txt)") $(grep -c wpshq "$SITE_ROOT/.maintenance")" '"updating" 0'; rm "${SITE_ROOT:?}/.maintenance"
 chmod 555 "$F"; check 'a folder that can not be written to' "$(rs plan "$(line file wp-content/uploads/cmbk/new.txt)")" '"not_writable"'; chmod 755 "$F"
+mkdir "$F/closed"; chmod 555 "$F/closed"; check 'nor one that would have to move, which would stop the switch in the middle' "$(for k in gone swap file; do rs plan "$(line $k wp-content/uploads/cmbk/closed)"; done | sort -u) $(there "$SITE_ROOT/.maintenance")" '"not_writable" gone'; rmdir "$F/closed"
 check 'a file that did not arrive whole' "$(rs plan "$(line file new.txt | sed 's/"s":4/"s":5/')")" '"missing_part"'
 check 'a plan that was sent again is checked again' "$(rs plan "$(line file new.txt)" "$(line file other.txt | sed 's/"s":4/"s":5/')") $(rs plan "$(line file .maintenance)" "$(line file new.txt)") $(rs plan "$(line file new.txt | sed 's/"s":4/"s":5/')" "$(line file other.txt)")" '"missing_part" "not_allowed" "missing_part"'
 config() { python3 - "$HERE/restore-client.py" "$SITE_ROOT/wp-config.php" "$1" "$2" <<'PY'
