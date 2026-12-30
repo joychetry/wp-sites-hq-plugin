@@ -50,7 +50,8 @@ final class WPSHQ_Connector {
 		add_action( 'wpshq_kept_prune', array( __CLASS__, 'prune_kept_versions' ) );
 		add_action( 'wpshq_restore_prune', array( __CLASS__, 'prune_restores' ) );
 		add_filter( 'automatic_updater_disabled', array( __CLASS__, 'restore_is_open' ) );
-		if ( file_exists( WP_CONTENT_DIR . '/wpshq-restore-done.php' ) ) {
+		$note = WP_CONTENT_DIR . '/wpshq-restore-done.php';
+		if ( file_exists( $note ) && filemtime( $note ) <= time() ) {
 			self::load_restore();
 			wpshq_restore_first_request();
 		}

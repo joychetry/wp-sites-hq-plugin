@@ -228,8 +228,8 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
   `look` (can it be done here), `compare` (which files are already the same,
   or with `id` what of them was already sent),
   `put` (pieces of files and of the plan), `rows` (tables), `switch`, `settle`
-  (ends the maintenance page), `undo`, `keep`, `discard`, `state`, `good`,
-  `stays`. What a time limit cut short answers `done: false`: ask again. With
+  (clears the object cache and ends the maintenance page), `clear` (the object
+  cache once more), `undo`, `keep`, `discard`, `state`, `good`, `stays`. What a time limit cut short answers `done: false`: ask again. With
   `wait` in it, ask again after that many seconds.
 - **`good`** (`is`: true or false), after the switch: whether the app found the
   site well. Without it nothing ends a switched restore by itself, and what was
@@ -255,7 +255,10 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
   exactly `database.session`. A segment and its number are one transaction; a
   table whose engine has none begins again after a stop. `count` closes a table.
 - **The switch** first looks at every line of the plan. Then the maintenance
-  page goes up, all tables are renamed in one statement and each file with
+  page goes up and it waits until no other connection has the site's database
+  open, ten seconds at most: a request that began before would write what it read
+  into the other database. A switch that is taken up after WordPress has opened the
+  site again waits anew. Then all tables are renamed in one statement and each file with
   `rename()`: what is there to `.old` (tables: `wpshqo_`), what comes in to its
   place. Nothing is deleted or copied. `journal` holds the phase and one byte
   per line, so after a stop `switch` goes on and `undo` goes back, from any
@@ -291,8 +294,32 @@ The copy in the plugin has no secret, and a guard at its top that answers 404.
 - **Foreign keys** keep their names only on MariaDB 12.1 and later. Elsewhere a
   name can be used once in a database, and both tables are there, so the server
   gives new ones.
-- **The first request after a switch** clears the object cache
-  (`wpshq-restore-done.php`).
+- **The object cache** holds the options, users and roles of the other database
+  after a switch. When there is an `object-cache.php`, `switch` and `undo` answer
+  `done: false` after the last rename, and the request after that clears it before
+  the maintenance page goes. This is the one step in which the restore file runs
+  code of the site: `wp-load.php` with `SHORTINIT`, so `wp-config.php` and the
+  drop-in, but no plugin, no theme and no page cache. (W3 Total Cache's drop-in
+  works only with the plugin's own classes, so those are loaded for it.) The last answer of `switch`,
+  `undo` and `settle` has `cache`: `cleared` (and looked at whether that is true),
+  `nothing` (there is none) or `failed`. It is tried once: if a file of the site
+  ends the request, the next one opens the site and says `failed`. `clear` does
+  the same while the site is open, for the app to ask before `keep` and `discard`.
+  Once `switch` or `undo` has answered with phase `S` or `U`, ask for `settle`.
+  Send no `typed` with `settle` and `clear`: they need none, and code of the site
+  could read it.
+- **Kept pages.** When tables were switched, `wp-content/cache` is moved into the
+  working folder and an empty folder takes its place, if it is a folder of its own
+  on the same disk. What PHP can't delete of it at the end, because another user of
+  the server owns it, goes back into `wp-content/cache` as a closed folder
+  `wpshq-<random>`.
+- **The note for the plugin**, `wp-content/wpshq-restore-done.php`: the first
+  request that sees it clears the object cache and asks known page caches to clear
+  themselves; the next one plans the daily cleanup; the first one five minutes
+  later clears once more, for requests from before the switch that outlived the
+  wait, and deletes it. The command line clears too but leaves the note as it is:
+  some caches are in the web server's memory. `keep` and `discard` leave it where a WordPress with this
+  plugin will find it.
 - **While a restore is open** WordPress's own automatic updates wait, and tools
   that change something are refused to everybody but the app
   (`cm_restore_open`). Reading works.
@@ -362,7 +389,7 @@ applies, with these differences.
   prefix are there). `wp-config.php` is read, never run. Nothing is written down.
 - **`use`** (`which`: `site`, `backup` or `typed`, with `config` and `typed` as for
   `login`; `replace`: true for the backup's `wp-config.php` in any case) chooses.
-  A typed password is written down nowhere: send `typed` with every request from
+  A typed password is written down nowhere: send `typed` with every request but `settle` and `clear` from
   then on, or the ones that need the database answer `need_login`. `config` in the
   answer says what becomes of `wp-config.php`. `keep`: the one on the site opens
   that database with the backup's prefix, and stays. `backup`: the backup's comes

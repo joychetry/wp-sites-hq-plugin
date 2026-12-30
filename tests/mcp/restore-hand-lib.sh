@@ -33,7 +33,7 @@ hand_backup() {
 # whole LABEL: the log of the tools grew while the backup was made, so of that table only the approvals.
 tables_of() { mariadb_sql -N -B "$1" -e "SHOW TABLES LIKE 'wp\\_%'"; }
 whole() { check "$1" "$(diff <(tables_of wp_was) <(tables_of wp))$(BUT=wp_cm_ai_log compare_db wp_was | grep -v ' tables$') $(sql "SELECT GROUP_CONCAT(DISTINCT status) FROM wp_cm_ai_log WHERE ability = 'classic-monks/x'")" ' expired'; }
-dead() { chmod -R u+rwX "$SITE_ROOT"; find "$SITE_ROOT" -mindepth 1 -delete; mariadb_sql -e 'DROP DATABASE IF EXISTS wp; CREATE DATABASE wp CHARACTER SET utf8mb4'; }
+dead() { rm -f "$WORK/cache"; chmod -R u+rwX "$SITE_ROOT"; find "$SITE_ROOT" -mindepth 1 -delete; mariadb_sql -e 'DROP DATABASE IF EXISTS wp; CREATE DATABASE wp CHARACTER SET utf8mb4'; }
 revive() { dead; cp -a "$WORK/site/." "$SITE_ROOT/"; mariadb_sql wp <"$WORK/wp.sql"; }
 # Somebody who came since the backup, with everything one can sign in with.
 stranger() { wpe "\$u = wp_insert_user(['user_login' => 'cm_stranger', 'user_pass' => 'cm-pass', 'user_email' => 'cm_stranger@example.com', 'role' => 'administrator']); WP_Session_Tokens::get_instance(\$u)->create(time() + 9999); WP_Application_Passwords::create_new_application_password(\$u, ['name' => 'x']); global \$wpdb; \$wpdb->query(\"DELETE FROM {\$wpdb->usermeta} WHERE meta_key = 'session_tokens' AND user_id <> \$u\");" >/dev/null; }

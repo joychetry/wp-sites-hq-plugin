@@ -251,17 +251,75 @@ function wpshq_restore_prune( $now = false ) {
 		$folders = wpshq_restore_folders();
 	}
 	unset( $locks );
+	if ( $now ) {
+		@unlink( WP_CONTENT_DIR . '/wpshq-restore-done.php' ); // Nobody will find it any more.
+	}
 	if ( ! $ends && ! $folders ) {
 		wp_clear_scheduled_hook( 'wpshq_restore_prune' );
 	}
 }
 
 /**
- * The first request after a switch: what the object cache kept belongs to another database. One request wins.
+ * After a switch the caches hold another database. The restore file clears them before the site opens; this is the second
+ * chance, with a note in wp-content whose time says when there is something to do:
+ *
+ * 1. The first request clears them. It has read its options by then, so it writes nothing.
+ * 2. One that began after that plans the daily cleanup, because the schedule came with the database.
+ * 3. The first one five minutes later clears them once more, since a request from before the switch may have filled them
+ *    again as it ended, and takes the note away.
+ *
+ * Each happens once, whoever asks and however often: the note says so before anything is cleared.
  */
 function wpshq_restore_first_request() {
-	if ( @unlink( WP_CONTENT_DIR . '/wpshq-restore-done.php' ) ) {
-		wp_cache_flush();
-		wpshq_restore_schedule(); // The schedule came with the database.
+	if ( 'cli' === PHP_SAPI ) {
+		wp_cache_flush(); // Some caches are in the web server's memory, out of reach from here. So the note stays for a visit.
+		return;
+	}
+	$file = WP_CONTENT_DIR . '/wpshq-restore-done.php';
+	$note = @fopen( $file, 'r+b' );
+	if ( ! $note || ! flock( $note, LOCK_EX | LOCK_NB ) ) {
+		return;
+	}
+	clearstatcache( true, $file );
+	$text = (string) stream_get_contents( $note );
+	$step = preg_match( '#^// step (\d)#m', $text, $found ) ? (int) $found[1] : 1;
+	if ( (int) @filemtime( $file ) > (int) ( $_SERVER['REQUEST_TIME'] ?? time() ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- set by PHP, cast to a number
+		return; // Another request was faster, or this one began before the last step.
+	}
+	if ( 3 === $step ) {
+		fclose( $note ); // Windows deletes no open file.
+		$done = @unlink( $file );
+	} else {
+		$next = "<?php\n// step " . ( $step + 1 ) . ": the caches are cleared again some minutes after a restore.\n";
+		$done = ftruncate( $note, 0 ) && rewind( $note ) && strlen( $next ) === fwrite( $note, $next ) && fflush( $note ) // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.PluginDirectoryWrite -- in wp-content, not in the plugin folder
+			&& @touch( $file, time() + ( 1 === $step ? 1 : 5 * MINUTE_IN_SECONDS ) ); // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.PluginDirectoryWrite -- in wp-content, not in the plugin folder
+		fclose( $note );
+	}
+	if ( ! $done ) {
+		return; // It couldn't be noted, so every visit would do it.
+	}
+	if ( 2 === $step ) {
+		wpshq_restore_schedule();
+		return;
+	}
+	wp_cache_flush();
+	add_action( 'wp_loaded', 'wpshq_restore_clear_pages', 99 );
+}
+
+/**
+ * Asks the caches of whole pages to clear themselves, each through its own function or action and only if it is there.
+ */
+function wpshq_restore_clear_pages() {
+	foreach ( array( 'wp_cache_clear_cache', 'w3tc_flush_all', 'rocket_clean_domain', 'wpfc_clear_all_cache', 'sg_cachepress_purge_everything' ) as $name ) {
+		if ( function_exists( $name ) ) {
+			try {
+				$name();
+			} catch ( Throwable $e ) {
+				continue; // Not a reason to show no page.
+			}
+		}
+	}
+	foreach ( array( 'litespeed_purge_all', 'cache_enabler_clear_complete_cache', 'rt_nginx_helper_purge_all' ) as $name ) {
+		do_action( $name ); // phpcs:ignore WordPress.NamingConventions -- theirs
 	}
 }

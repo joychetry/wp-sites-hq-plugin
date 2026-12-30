@@ -12,21 +12,9 @@ family() { jq -r .family <<<"$1"; }
 token() { jq -r .access_token <<<"$1"; }
 works() { brpc "$1" tools/list | jq -r 'if .result then "works" else "refused" end' 2>/dev/null || echo refused; }
 LOG='wp_cm_ai_log wp_options structure: wp_cm_ai_log' # the tools write in the log and count; the restore file doesn't
-leftover() { find "$SITE_ROOT" -name 'wpshq-restore-*' -o -name .maintenance; sql 'SHOW TABLES' | grep wpshq; }
+leftover() { find "$SITE_ROOT" -name 'wpshq-restore-*' ! -name wpshq-restore-done.php -o -name .maintenance; sql 'SHOW TABLES' | grep wpshq; }
 
-# An object cache that outlives requests, as Redis does.
-{
-    sed 's/new WP_Object_Cache()/new CM_Kept_Cache()/' "$SITE_ROOT/wp-includes/cache.php"
-    cat <<PHP
-class CM_Kept_Cache extends WP_Object_Cache {
-	public function __construct() {
-		parent::__construct();
-		\$this->cache = unserialize( (string) @file_get_contents( '$WORK/cache' ) ) ?: array();
-		register_shutdown_function( function () { file_put_contents( '$WORK/cache', serialize( \$this->cache ), LOCK_EX ); } );
-	}
-}
-PHP
-} >"$CONTENT/object-cache.php"
+kept_cache
 rs_site; fixtures
 wpe 'wp_insert_user(["user_login" => "cm_was_admin", "user_pass" => "cm-pass", "user_email" => "a@example.com", "role" => "administrator"]); wp_insert_user(["user_login" => "cm_gone", "user_pass" => "cm-pass", "user_email" => "b@example.com", "role" => "administrator"]);' >/dev/null
 
@@ -56,14 +44,18 @@ check 'look says what the server is like' "$(jq -c '[.rename, .not_writable, .ot
 SENT=$(rs send "$WORK/b"); echo "sent: $SENT"
 snap loaded; check 'nothing of the site has changed until the switch, but for the log of the tools' "$(differs damaged loaded)" "$LOG"
 check 'the site is switched' "$(rs switch)" '{"done": true}'
-check 'the caches are to be cleared' "$(ls "$CONTENT/wpshq-restore-done.php" | wc -l) $(ls "$SITE_ROOT/.maintenance" 2>/dev/null)" '1 '
+check 'the object cache is cleared, and the plugin is told to do it again' "$(jq -r .cache "$RS_STATE") $(note_step) $(ls "$SITE_ROOT/.maintenance" 2>/dev/null)" 'cleared 1 '
 snap restored
 # Of the database only what belongs to connections differs from the day of the backup.
 check 'every file, folder and row is as on the day of the backup, but for what PHP may still ask for' "$(differs original restored)" 'cm-new-waf.php wp-content/cm-waf-log wp-content/cm-waf-log/run.php wp_cm_ai_log wp_cm_mcp_oauth_tokens wp_options wp_usermeta structure: wp_cm_mcp_oauth_tokens'
 HOME_PAGE=$(curl -s "$SITE/")
 check 'the first visit sees the restored site, whatever the object cache kept' "$HOME_PAGE" '~<title>WP Sites HQ CI</title>'
-check 'and the note about it is gone' "$(ls "$CONTENT/wpshq-restore-done.php" 2>/dev/null)" ''
+check 'which clears the caches and plans nothing yet' "$(note_step) $(sql "SELECT option_value LIKE '%wpshq_restore_prune%' FROM wp_options WHERE option_name = 'cron'")" '2 0'
+sleep 1.1; curl -s "$SITE/" >/dev/null
 check 'the daily cleanup is planned in this database too' "$(wpe 'echo wp_next_scheduled("wpshq_restore_prune") ? "yes" : "no";')" yes
+check 'and the caches are cleared once more in some minutes' "$(note_step) $(($(stat -c %Y "$CONTENT/wpshq-restore-done.php") - $(date +%s) > 240))" '3 1'
+curl -s "$SITE/" >/dev/null; check 'not before' "$(note_step)" 3
+later; curl -s "$SITE/" >/dev/null; check 'and then the note is gone' "$(note_step)" gone
 check 'posts, users and options of that day' "$(wpe 'echo get_option("cm_rs"), " ", get_post(get_option("cm_rs_post"))->post_content, " ", username_exists("later") ? "later" : "-", " ", is_plugin_active("cm-shop/cm-shop.php") ? "on" : "off";')" 'before good - on'
 
 # --- Who may do what now
