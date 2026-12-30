@@ -389,7 +389,7 @@ applies, with these differences.
   prefix are there). `wp-config.php` is read, never run. Nothing is written down.
 - **`use`** (`which`: `site`, `backup` or `typed`, with `config` and `typed` as for
   `login`; `replace`: true for the backup's `wp-config.php` in any case) chooses.
-  A typed password is written down nowhere: send `typed` with every request from
+  A typed password is written down nowhere: send `typed` with every request but `settle` and `clear` from
   then on, or the ones that need the database answer `need_login`. `config` in the
   answer says what becomes of `wp-config.php`. `keep`: the one on the site opens
   that database with the backup's prefix, and stays. `backup`: the backup's comes

@@ -39,8 +39,8 @@ def door():
 
 def ask(do, **args):
     d = door()
-    if "typed" in d and do not in ("login", "use"):
-        args["typed"] = d["typed"]  # Written down nowhere, so with every request.
+    if "typed" in d and do not in ("login", "use", "settle", "clear"):
+        args["typed"] = d["typed"]  # Written down nowhere, so with every request. But for those that run code of the site.
     body = json.dumps({"do": do, **args}).encode()
     req = urllib.request.Request(d["url"], body, {"X-WPSHQ-Restore": d["secret"], "Content-Type": "application/json", **d.get("headers", {})})
     try:
@@ -293,7 +293,7 @@ def finish(do):
     bad, phase = 0, None
     while True:
         try:
-            a = ask(do)
+            a = ask("settle" if phase in ("S", "U") else do)
         except Cut as e:
             if str(e) != "empty":
                 raise
@@ -303,7 +303,7 @@ def finish(do):
         if a.get("error") == "http" and a["status"] in (200, 500, 502, 503, 504) and bad < 5:
             bad += 1
             continue
-        phase = sure(a).get("phase")
+        phase = sure(a).get("phase", phase)
         if a["done"]:
             if "cache" in a:
                 note(cache=a.pop("cache"))
