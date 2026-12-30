@@ -291,8 +291,8 @@ function wpshq_restore_first_request() {
 		$done = @unlink( $file );
 	} else {
 		$next = "<?php\n// step " . ( $step + 1 ) . ": the caches are cleared again some minutes after a restore.\n";
-		$done = ftruncate( $note, 0 ) && rewind( $note ) && strlen( $next ) === fwrite( $note, $next ) && fflush( $note )
-			&& @touch( $file, time() + ( 1 === $step ? 1 : 5 * MINUTE_IN_SECONDS ) );
+		$done = ftruncate( $note, 0 ) && rewind( $note ) && strlen( $next ) === fwrite( $note, $next ) && fflush( $note ) // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.PluginDirectoryWrite -- in wp-content, not in the plugin folder
+			&& @touch( $file, time() + ( 1 === $step ? 1 : 5 * MINUTE_IN_SECONDS ) ); // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.PluginDirectoryWrite -- in wp-content, not in the plugin folder
 		fclose( $note );
 	}
 	if ( ! $done ) {
