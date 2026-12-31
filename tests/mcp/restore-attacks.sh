@@ -88,6 +88,14 @@ path_attacks
 for p in .maintenance "$(basename "$(file)")" "wp-content/$(basename "$(work)")" "wp-content/$(basename "$(work)")/site.php" wp-content/cache/x wp-content/debug.log wp-content/plugins/cm-shop/.git/config; do
     check "never touched: $(sed -E 's/[0-9a-f]{32}/x/' <<<"$p")" "$(rs plan "$(line gone "$p")") $(rs plan "$(line file "$p")")" '"not_allowed" "not_allowed"'
 done
+# Folders with these names are in no backup. Files are, as a plugin that was cloned may have one, and so are links.
+mkdir -p "$F/node_modules/x"
+check 'nor a folder no backup has, itself' "$(for k in gone file dir swap; do rs plan "$(line $k wp-content/uploads/cmbk/node_modules)"; done | sort -u)" '"not_allowed"'
+rm -r "${F:?}/node_modules"; echo 'gitdir: ../x' >"$F/.git"; ln -s a.txt "$F/node_modules"
+check 'but a file or a link with such a name goes' "$(rs plan "$(line gone wp-content/uploads/cmbk/.git)" "$(line gone wp-content/uploads/cmbk/node_modules)") $(there "$F/.git")" '"switched" gone'
+again; check 'and comes back' "$(cat "$F/.git") $(readlink "$F/node_modules")" 'gitdir: ../x a.txt'
+check 'a file with such a name comes in, a folder does not' "$(rs plan "$(line file wp-content/uploads/cmbk/.git)") $(cat "$F/.git") $(again; rs plan "$(line dir wp-content/uploads/cmbk/.git)")" '"switched" EVIL "not_allowed"'
+again; rm "$F/.git" "$F/node_modules"
 check 'what a restore needs can not be replaced as a whole' "$(rs plan "$(line gone wp-content)") $(rs plan "$(line swap wp-content)")" '"not_allowed" "not_allowed"'
 check 'a file behind a link, unless a folder takes the place of the link' "$(rs plan "$(line file wp-content/uploads/cmbk/link-dir/new.txt)") $(rs plan "$(line gone wp-content/uploads/cmbk/link-dir)" "$(line file wp-content/uploads/cmbk/link-dir/new.txt)") $(rs plan "$(line dir wp-content/uploads/cmbk/link-dir)" "$(line file wp-content/uploads/cmbk/link-dir/new.txt)") $(outside)" '"not_allowed" "not_allowed" "switched" safe'
 again
@@ -171,6 +179,7 @@ again
 printf '<?php $upgrading = %s;' "$(date +%s)" >"$SITE_ROOT/.maintenance"
 check 'an update is running' "$(rs plan "$(line file new.txt)") $(grep -c wpshq "$SITE_ROOT/.maintenance")" '"updating" 0'; rm "${SITE_ROOT:?}/.maintenance"
 chmod 555 "$F"; check 'a folder that can not be written to' "$(rs plan "$(line file wp-content/uploads/cmbk/new.txt)")" '"not_writable"'; chmod 755 "$F"
+mkdir "$F/closed"; chmod 555 "$F/closed"; check 'nor one that would have to move, which would stop the switch in the middle' "$(for k in gone swap file; do rs plan "$(line $k wp-content/uploads/cmbk/closed)"; done | sort -u) $(there "$SITE_ROOT/.maintenance")" '"not_writable" gone'; rmdir "$F/closed"
 check 'a file that did not arrive whole' "$(rs plan "$(line file new.txt | sed 's/"s":4/"s":5/')")" '"missing_part"'
 check 'a plan that was sent again is checked again' "$(rs plan "$(line file new.txt)" "$(line file other.txt | sed 's/"s":4/"s":5/')") $(rs plan "$(line file .maintenance)" "$(line file new.txt)") $(rs plan "$(line file new.txt | sed 's/"s":4/"s":5/')" "$(line file other.txt)")" '"missing_part" "not_allowed" "missing_part"'
 config() { python3 - "$HERE/restore-client.py" "$SITE_ROOT/wp-config.php" "$1" "$2" <<'PY'
